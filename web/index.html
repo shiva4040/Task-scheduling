@@ -134,10 +134,15 @@ python main.py</code></pre>
   <section id="admin-section" class="section container" style="display:none;">
     <h2>Admin Monitor (Restricted)</h2>
     <div id="admin-gate" class="card">
-      <p class="note" style="margin-bottom:12px;">Sign in with your authorized Gmail (<code>shiva19503@gmail.com</code>) to unlock the Windows Admin Monitor <code>.exe</code>.</p>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+      <p class="note" style="margin-bottom:12px;">Sign in with <code>shiva19503@gmail.com</code> and verify the 6-digit OTP from your laptop server to unlock the Admin Monitor <code>.exe</code>.</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
         <input id="admin-email-input" type="email" placeholder="Gmail address" style="padding:8px 12px;border-radius:6px;border:1px solid var(--border);background:#08090c;color:var(--text);" />
-        <button id="admin-unlock-btn" class="btn btn-primary" type="button">Verify Gmail</button>
+        <input id="admin-server-input" type="text" value="http://127.0.0.1:8000" placeholder="Laptop Server URL" style="padding:8px 12px;border-radius:6px;border:1px solid var(--border);background:#08090c;color:var(--text);" />
+        <button id="admin-send-otp-btn" class="btn btn-secondary" type="button">Send OTP</button>
+      </div>
+      <div id="admin-otp-row" style="display:none;gap:10px;flex-wrap:wrap;align-items:center;">
+        <input id="admin-otp-input" type="text" maxlength="6" placeholder="6-digit OTP" style="padding:8px 12px;border-radius:6px;border:1px solid var(--border);background:#08090c;color:var(--text);" />
+        <button id="admin-unlock-btn" class="btn btn-primary" type="button">Verify OTP</button>
       </div>
       <p id="admin-gate-msg" class="note" style="margin-top:8px;"></p>
     </div>

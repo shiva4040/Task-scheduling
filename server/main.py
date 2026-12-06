@@ -13,6 +13,7 @@ Provides:
 import hashlib
 import hmac
 import json
+import secrets
 import socket
 import threading
 import time
@@ -94,7 +95,11 @@ app = FastAPI(title="Task Scheduling v2 AI Server", version="2.0.0", lifespan=li
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost", "http://127.0.0.1"],
+    allow_origins=[
+        "http://localhost",
+        "http://127.0.0.1",
+        "https://task-scheduling4040.vercel.app",
+    ],
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type", "X-TS-Token"],
 )
@@ -112,6 +117,36 @@ async def health():
         "online_openai_configured": bool(config.openai_api_key),
         "online_groq_stt_configured": bool(config.groq_api_key),
     }
+
+
+_pending_otp: dict = {"code": "", "expires_at": 0.0, "email": ""}
+ADMIN_ALLOWED_EMAIL = "shiva19503@gmail.com"
+
+
+@app.post("/v2/admin/request-otp")
+async def admin_request_otp(email: str = Form(...)):
+    clean_email = email.strip().lower()
+    if clean_email != ADMIN_ALLOWED_EMAIL:
+        raise HTTPException(status_code=403, detail="Unauthorized Gmail address")
+    code = f"{secrets.randbelow(900000) + 100000}"
+    _pending_otp["code"] = code
+    _pending_otp["email"] = clean_email
+    _pending_otp["expires_at"] = time.time() + 300.0
+    print(f"\n[Task Scheduling v2 Admin] OTP for {clean_email}: {code} (valid 5 min)\n")
+    return {"status": "otp_generated", "expires_in_sec": 300}
+
+
+@app.post("/v2/admin/verify-otp")
+async def admin_verify_otp(email: str = Form(...), otp: str = Form(...)):
+    clean_email = email.strip().lower()
+    if clean_email != ADMIN_ALLOWED_EMAIL:
+        raise HTTPException(status_code=403, detail="Unauthorized Gmail address")
+    if not _pending_otp["code"] or time.time() > _pending_otp["expires_at"]:
+        raise HTTPException(status_code=401, detail="OTP expired or not requested")
+    if not hmac.compare_digest(otp.strip(), _pending_otp["code"]):
+        raise HTTPException(status_code=401, detail="Invalid OTP")
+    _pending_otp["code"] = ""
+    return {"verified": True, "email": clean_email}
 
 
 @app.get("/admin", response_class=HTMLResponse)

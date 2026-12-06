@@ -104,11 +104,48 @@ document.getElementById("admin-trigger")?.addEventListener("click", () => {
   if (adminSection) adminSection.style.display = "block";
 });
 
-document.getElementById("admin-unlock-btn")?.addEventListener("click", () => {
+document.getElementById("admin-send-otp-btn")?.addEventListener("click", async () => {
   const email = (document.getElementById("admin-email-input")?.value || "").trim().toLowerCase();
-  if (!unlockAdminIfAuthorized(email) && adminMsg) {
-    adminMsg.textContent = "Access denied. Only shiva19503@gmail.com is authorized.";
-    adminMsg.style.color = "#ef4444";
+  const serverUrl = (document.getElementById("admin-server-input")?.value || "http://127.0.0.1:8000").trim().replace(/\/$/, "");
+  if (email !== ADMIN_EMAIL) {
+    if (adminMsg) {
+      adminMsg.textContent = "Access denied. Only shiva19503@gmail.com is authorized.";
+      adminMsg.style.color = "#ef4444";
+    }
+    return;
+  }
+  try {
+    const form = new URLSearchParams({ email });
+    const res = await fetch(`${serverUrl}/v2/admin/request-otp`, { method: "POST", body: form });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const otpRow = document.getElementById("admin-otp-row");
+    if (otpRow) otpRow.style.display = "flex";
+    if (adminMsg) {
+      adminMsg.textContent = "6-digit OTP generated! Check your laptop server terminal.";
+      adminMsg.style.color = "#10b981";
+    }
+  } catch (err) {
+    if (adminMsg) {
+      adminMsg.textContent = "Could not reach laptop server for OTP. Start python main.py first.";
+      adminMsg.style.color = "#ef4444";
+    }
+  }
+});
+
+document.getElementById("admin-unlock-btn")?.addEventListener("click", async () => {
+  const email = (document.getElementById("admin-email-input")?.value || "").trim().toLowerCase();
+  const otp = (document.getElementById("admin-otp-input")?.value || "").trim();
+  const serverUrl = (document.getElementById("admin-server-input")?.value || "http://127.0.0.1:8000").trim().replace(/\/$/, "");
+  try {
+    const form = new URLSearchParams({ email, otp });
+    const res = await fetch(`${serverUrl}/v2/admin/verify-otp`, { method: "POST", body: form });
+    if (!res.ok) throw new Error("Invalid OTP");
+    unlockAdminIfAuthorized(email);
+  } catch {
+    if (adminMsg) {
+      adminMsg.textContent = "Invalid or expired OTP.";
+      adminMsg.style.color = "#ef4444";
+    }
   }
 });
 
