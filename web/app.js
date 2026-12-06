@@ -57,7 +57,7 @@ document.querySelectorAll(".tab").forEach(tab => {
 
 renderMode("cached");
 
-fetch("https://api.github.com/repos/shiva4040/Task-scheduling/releases/tags/v2.0.0-latest")
+fetch("https://api.github.com/repos/shiva4040/Task-scheduling/releases/latest")
   .then(res => (res.ok ? res.json() : null))
   .then(release => {
     if (!release || !Array.isArray(release.assets)) return;

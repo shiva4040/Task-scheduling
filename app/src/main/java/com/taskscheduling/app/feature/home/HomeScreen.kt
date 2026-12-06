@@ -113,7 +113,7 @@ fun HomeScreen(
                                 .padding(horizontal = 7.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = "v2.0",
+                                text = "v2.1",
                                 color = GlassCyan,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -179,7 +179,7 @@ fun HomeScreen(
                                     .background(GlassCyan)
                             )
                             Text(
-                                text = "v2.0 AI",
+                                text = "v2.1 AI",
                                 color = GlassCyan,
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
@@ -205,7 +205,7 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "v2.0 Automation Suite",
+                            text = "v2.1 Automation Suite",
                             color = colors.textPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
