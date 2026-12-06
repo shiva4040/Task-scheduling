@@ -102,19 +102,29 @@ def _heuristic_match_node(goal: str, nodes: List[UiNode], history_count: int, ct
     """Ultra-fast deterministic matcher over Accessibility UI nodes (<5ms) for common navigation & instant offline fallback."""
     goal_l = goal.lower()
 
-    # Keyword priority list based on common tasks
+    # Build prioritized keyword list: specific targets first, then general goal words, then 'settings' navigation
     target_keywords: List[str] = []
     if "wallpaper" in goal_l or "वॉलपेपर" in goal_l:
-        target_keywords = ["wallpaper", "wallpapers", "wallpaper & style", "personalization", "themes", "display", "settings"]
-    elif "setting" in goal_l or "सेटिंग" in goal_l:
-        target_keywords = ["settings", "setting"]
-    elif "wifi" in goal_l or "wi-fi" in goal_l:
-        target_keywords = ["wi-fi", "wifi", "internet", "network", "connections", "settings"]
-    elif "bluetooth" in goal_l:
-        target_keywords = ["bluetooth", "connected devices", "connections", "settings"]
-    else:
-        # Extract meaningful words (>3 chars) from goal
-        target_keywords = [w for w in re.findall(r"[a-zA-Z0-9]+", goal_l) if len(w) > 3]
+        target_keywords.extend(["wallpaper", "wallpapers", "wallpaper & style", "personalization", "themes", "display"])
+    if "wifi" in goal_l or "wi-fi" in goal_l or "वाई-फाई" in goal_l:
+        target_keywords.extend(["wi-fi", "wifi", "internet", "network", "connections"])
+    if "bluetooth" in goal_l or "ब्लूटूथ" in goal_l:
+        target_keywords.extend(["bluetooth", "connected devices", "connections"])
+    if "brightness" in goal_l or "display" in goal_l:
+        target_keywords.extend(["brightness", "display"])
+    if "battery" in goal_l:
+        target_keywords.extend(["battery", "power"])
+    if "airplane" in goal_l:
+        target_keywords.extend(["airplane", "flight mode"])
+
+    # Also include all meaningful words (>2 chars) from the goal
+    stopwords = {"the", "and", "for", "with", "open", "turn", "change", "set", "settings", "setting", "option", "please", "karo", "mera"}
+    for w in re.findall(r"[a-zA-Z0-9-]+", goal_l):
+        if len(w) > 2 and w not in stopwords and w not in target_keywords:
+            target_keywords.append(w)
+
+    if "setting" in goal_l or "सेटिंग" in goal_l or target_keywords:
+        target_keywords.extend(["settings", "setting"])
 
     # Search clickable or labeled nodes matching target keywords in priority order
     for kw in target_keywords:
