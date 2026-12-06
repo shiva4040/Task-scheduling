@@ -20,6 +20,8 @@ import httpx
 from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
+from pathlib import Path
 import uvicorn
 
 from config import ModelMode, config
@@ -34,6 +36,7 @@ from models import (
     VerifyActionResponse,
 )
 from ui_analyzer import plan_next_step, refresh_cached_workflow, verify_action_outcome
+from telemetry import telemetry
 
 _discovery_stop = threading.Event()
 
@@ -111,12 +114,25 @@ async def health():
     }
 
 
+@app.get("/admin", response_class=HTMLResponse)
+async def admin_dashboard():
+    admin_html = Path(__file__).resolve().parent.parent / "admin" / "index.html"
+    if not admin_html.exists():
+        raise HTTPException(status_code=404, detail="Admin UI not found")
+    return HTMLResponse(admin_html.read_text(encoding="utf-8"))
+
+
+@app.get("/v2/admin/state")
+async def admin_state():
+    return telemetry.snapshot(config.model_mode.value)
+
+
 @app.post("/v2/register-device", dependencies=[Depends(_verify_token)])
 async def register_device(ctx: DeviceContext):
     """Stores the connected Android device's hardware/OS/UI-skin context for contextual planning."""
-    from pathlib import Path
     profile_path = Path(__file__).resolve().parent / ".device_profile.json"
     profile_path.write_text(ctx.model_dump_json(indent=2), encoding="utf-8")
+    telemetry.record_device(ctx.model_dump())
     return {
         "status": "registered",
         "device": f"{ctx.manufacturer} {ctx.model}",
@@ -136,12 +152,38 @@ async def set_mode(mode: str = Form(...)):
 
 @app.post("/v2/plan-step", response_model=PlannedStepResponse, dependencies=[Depends(_verify_token)])
 async def api_plan_step(req: PlanStepRequest):
-    return await plan_next_step(req)
+    step = await plan_next_step(req)
+    telemetry.record_plan_step(
+        goal=req.goal,
+        step_index=req.step_index,
+        action_type=step.action_type,
+        x=step.x,
+        y=step.y,
+        end_x=step.end_x,
+        end_y=step.end_y,
+        label=step.label,
+        explanation=step.explanation,
+        engine_used=step.engine_used,
+        latency_ms=step.latency_ms,
+        confidence=step.confidence,
+        screenshot_b64=req.screenshot_base64,
+        ui_nodes=[n.model_dump() for n in req.ui_nodes],
+    )
+    return step
 
 
 @app.post("/v2/verify-action", response_model=VerifyActionResponse, dependencies=[Depends(_verify_token)])
 async def api_verify_action(req: VerifyActionRequest):
-    return await verify_action_outcome(req)
+    res = await verify_action_outcome(req)
+    telemetry.record_verify(
+        goal=req.goal,
+        verified=res.verified,
+        reason=res.reason,
+        engine_used=res.engine_used,
+        latency_ms=res.latency_ms,
+        screenshot_b64=req.screenshot_base64,
+    )
+    return res
 
 
 @app.post("/v2/refresh-workflow", response_model=RefreshWorkflowResponse, dependencies=[Depends(_verify_token)])

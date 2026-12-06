@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Task Scheduling v2.1 — Live Admin Monitor</title>
+  <style>
+    :root {
+      --bg: #0b0c0f;
+      --surface: #12141a;
+      --border: #232630;
+      --text: #eceef2;
+      --muted: #9ca3af;
+      --accent: #3b82f6;
+      --green: #10b981;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+      margin-bottom: 18px;
+    }
+    .topbar h1 { font-size: 1.2rem; }
+    .pill {
+      font-size: 0.78rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--green);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 340px 1fr;
+      gap: 18px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .card h2 {
+      font-size: 0.95rem;
+      margin-bottom: 12px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .screen-wrap {
+      position: relative;
+      width: 100%;
+      min-height: 420px;
+      background: #07080b;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    canvas {
+      max-width: 100%;
+      height: auto;
+      display: block;
+    }
+    .device-meta {
+      margin-top: 12px;
+      font-size: 0.84rem;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    code { font-family: ui-monospace, monospace; font-size: 0.82rem; color: #93c5fd; }
+    .ok { color: var(--green); }
+    .err { color: var(--red); }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <h1>Task Scheduling v2.1 — Live AI &amp; UI Admin Monitor</h1>
+    <span id="status-pill" class="pill">Connecting...</span>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Live Phone Screen &amp; Coordinates</h2>
+      <div class="screen-wrap">
+        <canvas id="screen-canvas" width="320" height="580"></canvas>
+      </div>
+      <div id="device-meta" class="device-meta">Waiting for phone connection...</div>
+    </div>
+
+    <div class="card">
+      <h2>Real-Time Step-by-Step AI Log</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Step / Action</th>
+            <th>Coordinates</th>
+            <th>Model &amp; Latency</th>
+            <th>Reasoning</th>
+          </tr>
+        </thead>
+        <tbody id="events-body">
+          <tr><td colspan="5" style="color: var(--muted);">No events recorded yet. Send a command from your phone.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("screen-canvas");
+    const ctx = canvas.getContext("2d");
+
+    function drawOverlay(b64, latestEvent, device) {
+      if (!b64) {
+        ctx.fillStyle = "#07080b";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = "#6b7280";
+        ctx.font = "13px sans-serif";
+        ctx.fillText("No screenshot captured yet", 75, 290);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        canvas.width = img.width;
+        canvas.height = img.height;
+        ctx.drawImage(img, 0, 0);
+
+        if (latestEvent && latestEvent.event_type === "plan_step" && device) {
+          const sx = img.width / (device.screen_width || img.width);
+          const sy = img.height / (device.screen_height || img.height);
+          const x = latestEvent.x * sx;
+          const y = latestEvent.y * sy;
+
+          ctx.strokeStyle = "#10b981";
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.arc(x, y, 18, 0, Math.PI * 2);
+          ctx.stroke();
+
+          if (latestEvent.end_x != null && latestEvent.end_y != null) {
+            ctx.strokeStyle = "#3b82f6";
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+            ctx.lineTo(latestEvent.end_x * sx, latestEvent.end_y * sy);
+            ctx.stroke();
+          }
+        }
+      };
+      img.src = "data:image/jpeg;base64," + b64;
+    }
+
+    async function refreshState() {
+      try {
+        const res = await fetch("/v2/admin/state");
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        document.getElementById("status-pill").textContent = "LIVE • " + data.model_mode;
+
+        const dev = data.device_profile;
+        document.getElementById("device-meta").innerHTML = dev
+          ? `<strong>Device:</strong> ${dev.manufacturer} ${dev.model} (${dev.ui_skin})<br/>
+             <strong>OS:</strong> Android ${dev.android_version} (API ${dev.api_level})<br/>
+             <strong>Screen:</strong> ${dev.screen_width}x${dev.screen_height} • <strong>UI Nodes:</strong> ${data.latest_ui_nodes_count}`
+          : "No device registered yet.";
+
+        const events = data.events || [];
+        drawOverlay(data.latest_screenshot_base64, events[0], dev);
+
+        const tbody = document.getElementById("events-body");
+        if (events.length === 0) return;
+        tbody.innerHTML = events.map(ev => `
+          <tr>
+            <td><code>${ev.timestamp}</code></td>
+            <td><strong>${ev.action_type || ev.event_type}</strong><br/><span style="color:var(--muted)">${ev.label || ev.goal}</span></td>
+            <td><code>${ev.end_x != null ? `(${ev.x},${ev.y}) → (${ev.end_x},${ev.end_y})` : `(${ev.x},${ev.y})`}</code></td>
+            <td><code>${ev.engine_used || "-"}</code><br/>${ev.latency_ms} ms</td>
+            <td>${ev.explanation || "-"}</td>
+          </tr>
+        `).join("");
+      } catch (e) {
+        document.getElementById("status-pill").textContent = "Disconnected";
+      }
+    }
+
+    setInterval(refreshState, 1200);
+    refreshState();
+  </script>
+</body>
+</html>

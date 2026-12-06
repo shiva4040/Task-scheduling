@@ -131,9 +131,36 @@ python main.py</code></pre>
     </section>
   </main>
 
+  <section id="admin-section" class="section container" style="display:none;">
+    <h2>Admin Monitor (Restricted)</h2>
+    <div id="admin-gate" class="card">
+      <p class="note" style="margin-bottom:12px;">Sign in with your authorized Gmail (<code>shiva19503@gmail.com</code>) to unlock the Windows Admin Monitor <code>.exe</code>.</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+        <input id="admin-email-input" type="email" placeholder="Gmail address" style="padding:8px 12px;border-radius:6px;border:1px solid var(--border);background:#08090c;color:var(--text);" />
+        <button id="admin-unlock-btn" class="btn btn-primary" type="button">Verify Gmail</button>
+      </div>
+      <p id="admin-gate-msg" class="note" style="margin-top:8px;"></p>
+    </div>
+    <div id="admin-unlocked" class="card" style="display:none;margin-top:14px;">
+      <h3>Task Scheduling Admin Monitor (.exe)</h3>
+      <p style="margin:8px 0 14px;">Inspect live phone screenshots, generated (x, y) coordinates, UI node counts, model latency, and step-by-step reasoning in real time.</p>
+      <div class="actions" style="margin-bottom:0;">
+        <a class="btn btn-primary" href="https://github.com/shiva4040/Task-scheduling/releases/latest/download/TaskSchedulingAdmin.exe" download="TaskSchedulingAdmin.exe">
+          Download Admin Monitor (.exe)
+        </a>
+        <a class="btn btn-secondary" href="http://127.0.0.1:8000/admin" target="_blank" rel="noopener">
+          Open Local Dashboard (127.0.0.1:8000/admin)
+        </a>
+      </div>
+    </div>
+  </section>
+
   <footer class="footer container">
     <span>Task Scheduling</span>
-    <a href="https://github.com/shiva4040/Task-scheduling" target="_blank" rel="noopener">github.com/shiva4040/Task-scheduling</a>
+    <div style="display:flex;gap:16px;">
+      <a href="?admin=1#admin-section" id="admin-trigger" style="opacity:0.45;">Admin</a>
+      <a href="https://github.com/shiva4040/Task-scheduling" target="_blank" rel="noopener">github.com/shiva4040/Task-scheduling</a>
+    </div>
   </footer>
 
   <script src="/app.js"></script>

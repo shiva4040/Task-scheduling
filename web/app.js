@@ -72,3 +72,34 @@ fetch("https://api.github.com/repos/shiva4040/Task-scheduling/releases/latest")
     }
   })
   .catch(() => {});
+
+// Restricted Admin Section (only shown when ?admin=1 and email matches shiva19503@gmail.com)
+const ADMIN_EMAIL = "shiva19503@gmail.com";
+const adminSection = document.getElementById("admin-section");
+const adminGate = document.getElementById("admin-gate");
+const adminUnlocked = document.getElementById("admin-unlocked");
+const adminMsg = document.getElementById("admin-gate-msg");
+
+function checkAdminVisibility() {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("admin") === "1" && adminSection) {
+    adminSection.style.display = "block";
+  }
+}
+
+document.getElementById("admin-trigger")?.addEventListener("click", () => {
+  if (adminSection) adminSection.style.display = "block";
+});
+
+document.getElementById("admin-unlock-btn")?.addEventListener("click", () => {
+  const email = (document.getElementById("admin-email-input")?.value || "").trim().toLowerCase();
+  if (email === ADMIN_EMAIL) {
+    if (adminGate) adminGate.style.display = "none";
+    if (adminUnlocked) adminUnlocked.style.display = "block";
+  } else if (adminMsg) {
+    adminMsg.textContent = "Access denied. Only shiva19503@gmail.com is authorized.";
+    adminMsg.style.color = "#ef4444";
+  }
+});
+
+checkAdminVisibility();

@@ -29,3 +29,5 @@ server/.server_token
 .pytest_cache/
 local_models/hf_cache/
 local_models/data/
+dist/
+*.spec
