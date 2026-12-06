@@ -60,3 +60,22 @@ document.querySelectorAll(".tab-btn").forEach(btn => {
 });
 
 renderFlow("cached");
+
+// Fetch live APK release metadata from GitHub Releases
+fetch("https://api.github.com/repos/shiva4040/Task-scheduling/releases/tags/v2.0.0-latest")
+  .then(r => (r.ok ? r.json() : null))
+  .then(release => {
+    if (!release || !Array.isArray(release.assets)) return;
+    const apk = release.assets.find(a => a.name && a.name.endsWith(".apk"));
+    if (!apk) return;
+    const btn = document.getElementById("apk-download-btn");
+    const meta = document.getElementById("release-meta");
+    if (btn && apk.browser_download_url) {
+      btn.href = apk.browser_download_url;
+    }
+    if (meta && apk.size) {
+      const mb = (apk.size / (1024 * 1024)).toFixed(1);
+      meta.innerHTML = `<strong>APK Size:</strong> <code>${mb} MB</code> • <strong>Tag:</strong> <code>${release.tag_name}</code>`;
+    }
+  })
+  .catch(() => {});
