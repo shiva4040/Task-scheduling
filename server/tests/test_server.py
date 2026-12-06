@@ -127,6 +127,7 @@ def test_register_device_and_multi_device_bounds():
                 "goal": "Open Bluetooth and turn it on",
                 "step_index": 2,
                 "device_context": dev,
+                "preferred_mode": "local_hybrid",
                 "history": [{"step_number": 1, "action_type": "HOME", "label": "Go to Home"}],
                 "ui_nodes": [],
             },
@@ -159,7 +160,7 @@ def test_plan_workflow_three_scenarios_structured_json():
     for goal, expected_gestures in scenarios:
         resp = client.post(
             "/v2/plan-workflow",
-            json={"goal": goal, "device_context": tab_a9, "execution_mode": "slow"},
+            json={"goal": goal, "device_context": tab_a9, "execution_mode": "slow", "preferred_mode": "local_hybrid"},
             headers=AUTH_HEADERS,
         )
         assert resp.status_code == 200

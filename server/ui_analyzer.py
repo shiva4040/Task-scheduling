@@ -345,8 +345,11 @@ def _dict_to_step(
 ) -> PlannedStepResponse:
     timing = EXECUTION_MODE_TIMING.get(execution_mode, EXECUTION_MODE_TIMING["slow"])
     raw_action = str(parsed.get("action_type", "WAIT")).upper()
-    action = raw_action if raw_action in SUPPORTED_GESTURES or raw_action in ("SWIPE", "DRAG") else "WAIT"
-    gesture = str(parsed.get("gesture_type") or action).upper()
+    raw_gesture = str(parsed.get("gesture_type") or raw_action).upper()
+    action = raw_action if raw_action in SUPPORTED_GESTURES or raw_action in ("SWIPE", "DRAG") else (
+        raw_gesture if raw_gesture in SUPPORTED_GESTURES else "WAIT"
+    )
+    gesture = raw_gesture if raw_gesture in SUPPORTED_GESTURES or raw_gesture in ("SWIPE", "DRAG") else action
     is_done = bool(parsed.get("is_done", False)) or action == "DONE"
 
     gp_raw = parsed.get("gesture_parameters") if isinstance(parsed.get("gesture_parameters"), dict) else {}

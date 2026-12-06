@@ -410,15 +410,38 @@ fun SettingsScreen(
                                         downloadProgress = 0.01f
                                         updateStatus = "Downloading TaskScheduling.apk inside app..."
                                         val updatesDir = java.io.File(context.cacheDir, "updates").apply { mkdirs() }
+                                        val tmpFile = java.io.File(updatesDir, "TaskScheduling.apk.tmp")
                                         val outFile = java.io.File(updatesDir, "TaskScheduling.apk")
-                                        val conn = (java.net.URL(latestApkUrl).openConnection() as java.net.HttpURLConnection).apply {
-                                            instanceFollowRedirects = true
-                                            connectTimeout = 8000
-                                            readTimeout = 20000
+                                        if (tmpFile.exists()) tmpFile.delete()
+
+                                        // Follow cross-host GitHub -> objects.githubusercontent.com 302 redirects manually
+                                        var currentUrl = latestApkUrl
+                                        var conn: java.net.HttpURLConnection? = null
+                                        for (hop in 0..8) {
+                                            val c = (java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection).apply {
+                                                instanceFollowRedirects = false
+                                                connectTimeout = 10000
+                                                readTimeout = 30000
+                                                setRequestProperty("User-Agent", "TaskScheduling-Android")
+                                            }
+                                            val code = c.responseCode
+                                            if (code in 300..399) {
+                                                val loc = c.getHeaderField("Location")
+                                                c.disconnect()
+                                                if (loc.isNullOrBlank()) throw IllegalStateException("Empty redirect location")
+                                                currentUrl = java.net.URL(java.net.URL(currentUrl), loc).toString()
+                                            } else if (code in 200..299) {
+                                                conn = c
+                                                break
+                                            } else {
+                                                c.disconnect()
+                                                throw IllegalStateException("HTTP $code")
+                                            }
                                         }
-                                        val total = conn.contentLengthLong.coerceAtLeast(1L)
-                                        conn.inputStream.use { input ->
-                                            outFile.outputStream().use { output ->
+                                        val activeConn = conn ?: throw IllegalStateException("Too many redirects")
+                                        val total = activeConn.contentLengthLong.coerceAtLeast(1L)
+                                        activeConn.inputStream.use { input ->
+                                            tmpFile.outputStream().use { output ->
                                                 val buf = ByteArray(16 * 1024)
                                                 var readSum = 0L
                                                 while (true) {
@@ -432,7 +455,19 @@ fun SettingsScreen(
                                                 }
                                             }
                                         }
-                                        conn.disconnect()
+                                        activeConn.disconnect()
+
+                                        // Verify downloaded file is a valid APK (PK zip header & > 500KB)
+                                        val header = ByteArray(2)
+                                        tmpFile.inputStream().use { it.read(header) }
+                                        val isValidApk = tmpFile.length() > 500_000L && header[0] == 'P'.code.toByte() && header[1] == 'K'.code.toByte()
+                                        if (!isValidApk) {
+                                            tmpFile.delete()
+                                            throw IllegalStateException("Downloaded file is not a valid APK (${tmpFile.length()} bytes)")
+                                        }
+                                        if (outFile.exists()) outFile.delete()
+                                        tmpFile.renameTo(outFile)
+
                                         downloadedApkFile = outFile
                                         downloadProgress = null
                                         updateStatus = "Download complete! Tap Install Update."

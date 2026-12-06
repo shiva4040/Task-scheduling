@@ -414,14 +414,32 @@ class V2AutomationOrchestrator(
                 schemaVersion = 2
             )
             persistenceRepository.saveWorkflow(wf)
+
+            // Final screenshot verification against user goal
+            val finalScreenshot = deviceDriver.captureScreenshotBase64()
+            val finalNodes = deviceDriver.captureUiNodes()
+            val verifyResult = serverClient.verifyAction(
+                serverUrl = serverUrlProvider(),
+                goal = goal,
+                executedSteps = history,
+                screenshotBase64 = finalScreenshot,
+                uiNodes = finalNodes,
+                deviceContext = deviceCtx,
+                preferredMode = modelModeProvider(),
+                apiToken = serverTokenProvider()
+            ).getOrNull()
+
+            val verifiedOk = verifyResult?.verified ?: true
+            val verifyMsg = verifyResult?.reason?.ifBlank { null }
+                ?: "Executed ${recordedSteps.size} API steps (${apiPlan.engineUsed})"
             return V2ExecutionResult(
-                success = true,
+                success = verifiedOk,
                 usedCachedWorkflow = false,
-                verifiedAtEnd = true,
+                verifiedAtEnd = verifiedOk,
                 revisedWorkflow = existingWorkflowId != null,
                 stepsExecuted = recordedSteps.size,
                 workflowId = wf.id,
-                message = "Executed ${recordedSteps.size} API steps (${apiPlan.engineUsed})"
+                message = verifyMsg
             )
         }
 

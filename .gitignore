@@ -25,6 +25,8 @@ dev-assets/whisper/
 /scratch/
 /temp_2023_06_26/
 server/.server_token
+server/.env
+server/.device_profile.json
 **/__pycache__/
 .pytest_cache/
 local_models/hf_cache/
