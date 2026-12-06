@@ -94,16 +94,36 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text(
-                        text = "Task Scheduling",
-                        color = colors.textPrimary,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.5).sp
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Task Scheduling",
+                            color = colors.textPrimary,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.5).sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(GlassIndigo.copy(alpha = 0.16f))
+                                .border(1.dp, GlassCyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "v2.0",
+                                color = GlassCyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Your personal automation assistant",
+                        text = "Hybrid Voice & AI Automation Suite",
                         color = colors.textSecondary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Normal
@@ -159,7 +179,7 @@ fun HomeScreen(
                                     .background(GlassCyan)
                             )
                             Text(
-                                text = "LOCAL AI",
+                                text = "v2.0 AI",
                                 color = GlassCyan,
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
@@ -167,6 +187,44 @@ fun HomeScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // 1b. Version 2.0 Automation Suite Overview Card
+        item {
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onNavigateToAssistant() }
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "v2.0 Automation Suite",
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "HANDS-FREE",
+                            color = GlassEmerald,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Hybrid Online/Offline STT • Cache-First Replay • End-of-Action Auto-Verify • 24h Silent Refresh",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
                 }
             }
         }

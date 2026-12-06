@@ -82,8 +82,8 @@ fun OnboardingScreen(
         ),
         OnboardingSlide(
             title = "Ready?",
-            subtitle = "Start using Task Scheduling to navigate your phone effortlessly.",
-            badge = "VERSION 1.0 READY",
+            subtitle = "Start using Task Scheduling v2.0 with hybrid voice & AI automation.",
+            badge = "VERSION 2.0 READY",
             emoji = "🚀"
         )
     )
