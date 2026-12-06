@@ -281,7 +281,7 @@ fun SettingsScreen(
         }
 
         // 1c. In-App Update Checker & Installer Card
-        var updateStatus by remember { mutableStateOf("Current: v2.2.2") }
+        var updateStatus by remember { mutableStateOf("Current: v2.2.3") }
         var latestApkUrl by remember { mutableStateOf("https://github.com/shiva4040/Task-scheduling/releases/latest/download/TaskScheduling.apk") }
         var downloadProgress by remember { mutableStateOf<Float?>(null) }
         var downloadedApkFile by remember { mutableStateOf<java.io.File?>(null) }

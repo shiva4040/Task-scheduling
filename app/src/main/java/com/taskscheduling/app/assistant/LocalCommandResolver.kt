@@ -76,7 +76,7 @@ class LocalCommandResolver : CommandResolver {
         IntentMatcher(
             intent = CommandIntent.OPEN_SETTINGS,
             patterns = listOf(
-                Regex("^(?:open|launch|start|go\\s+to)\\s+(?:the\\s+|android\\s+)?settings(?:\\s+app)?$")
+                Regex("^(?:open|launch|start|go\\s+to)\\s+(?:the\\s+|android\\s+)?settings?(?:\\s+app)?$")
             )
         )
     )

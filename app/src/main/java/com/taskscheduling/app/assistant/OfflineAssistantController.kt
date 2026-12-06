@@ -594,6 +594,16 @@ class OfflineAssistantController(
                 pendingAction = null
                 confirmationGranted = false
                 val isGreeting = LocalCommandResolver.isGreeting(trimmed)
+                val openAppMatch = Regex("^(?:open|launch|start)\\s+(?:the\\s+)?(.+?)(?:\\s+app)?$", RegexOption.IGNORE_CASE).find(trimmed)
+                if (openAppMatch != null) {
+                    val appQuery = openAppMatch.groupValues[1].trim()
+                    val svc = com.taskscheduling.app.accessibility.TaskSchedulingAccessibilityService.instance
+                    if (svc != null && svc.launchInstalledAppByName(appQuery)) {
+                        addChatMessage(isUser = false, text = "Opened $appQuery via command.")
+                        setUiState(AssistantUiState.TaskActionCompleted("Opened $appQuery."))
+                        return
+                    }
+                }
                 val v2Exec = v2GoalExecutor
                 if (!isGreeting && v2Exec != null && !trimmed.contains("tasks", ignoreCase = true) && !trimmed.contains("task", ignoreCase = true)) {
                     runV2GoalWithLiveChat(trimmed, v2Exec)

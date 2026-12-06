@@ -403,9 +403,11 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
             addCategory(Intent.CATEGORY_LAUNCHER)
         }
         val apps = pm.queryIntentActivities(mainIntent, 0)
+        val cleanNoSpace = clean.replace(" ", "")
         val match = apps.firstOrNull {
             val label = it.loadLabel(pm)?.toString()?.trim()?.lowercase().orEmpty()
-            label == clean || label.contains(clean) || clean.contains(label)
+            val labelNoSpace = label.replace(" ", "")
+            label == clean || labelNoSpace == cleanNoSpace || label.contains(clean) || clean.contains(label)
         } ?: return false
         val launchIntent = pm.getLaunchIntentForPackage(match.activityInfo.packageName)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

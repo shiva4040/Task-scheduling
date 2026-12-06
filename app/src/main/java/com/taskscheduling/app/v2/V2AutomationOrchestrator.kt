@@ -23,6 +23,8 @@ interface V2DeviceDriver {
     suspend fun executeStep(step: WorkflowStep): Boolean
     suspend fun performHome(): Boolean
     suspend fun performBack(): Boolean
+    fun launchAppByCommand(appName: String): Boolean = false
+    fun getActivePackageName(): String? = null
 }
 
 class AccessibilityV2DeviceDriver(
@@ -82,6 +84,24 @@ class AccessibilityV2DeviceDriver(
     override suspend fun performHome(): Boolean = service.performHome()
 
     override suspend fun performBack(): Boolean = service.performBack()
+
+    override fun launchAppByCommand(appName: String): Boolean {
+        val clean = appName.trim().lowercase()
+        if (clean == "setting" || clean == "settings") {
+            return try {
+                val intent = android.content.Intent(android.provider.Settings.ACTION_SETTINGS).apply {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                service.startActivity(intent)
+                true
+            } catch (_: Exception) {
+                service.launchInstalledAppByName("Settings")
+            }
+        }
+        return service.launchInstalledAppByName(appName)
+    }
+
+    override fun getActivePackageName(): String? = service.rootInActiveWindow?.packageName?.toString()
 }
 
 data class V2ExecutionResult(
@@ -241,10 +261,48 @@ class V2AutomationOrchestrator(
                 }
             }
 
-            // Execute the exact API-returned actions underneath
+            // Hardcoded Rule 1: Always go to Home Screen first before executing API steps
+            deviceDriver.performHome()
+            val homeStep = WorkflowStep(
+                id = UUID.randomUUID().toString(),
+                order = 0,
+                type = ActionType.HOME,
+                description = "Go to Home Screen (Hardcoded Base Rule)",
+                stepNumber = 0,
+                label = "Go to Home Screen",
+                actionType = ActionType.HOME,
+                isVerified = true
+            )
+            recordedSteps.add(homeStep)
+            history.add(V2StepHistoryItem(0, ActionType.HOME.name, homeStep.label, 0, 0, null))
+            delay(350L)
+
+            // Execute the exact API-returned actions underneath (strictly bound to API plan)
             for (planned in apiPlan.steps) {
                 val actionType = mapActionType(planned.actionType)
+                if (actionType == ActionType.HOME) {
+                    // Already on Home Screen via Hardcoded Rule 1; skip duplicate HOME
+                    continue
+                }
                 val targetName = planned.targetUiElement ?: planned.targetElement
+                val activePkg = deviceDriver.getActivePackageName()?.lowercase().orEmpty()
+
+                // Hardcoded Rule 2: Open apps directly via Android command & skip if already open
+                if (!targetName.isNullOrBlank() && actionType == ActionType.TAP &&
+                    (planned.expectedScreen.contains("home", ignoreCase = true) ||
+                        targetName.equals("Settings", ignoreCase = true) ||
+                        targetName.equals("Gallery", ignoreCase = true))
+                ) {
+                    val alreadyInSettings = targetName.contains("setting", ignoreCase = true) && activePkg.contains("settings")
+                    val alreadyInGallery = targetName.contains("gallery", ignoreCase = true) && activePkg.contains("gallery")
+                    if (alreadyInSettings || alreadyInGallery) {
+                        continue
+                    }
+                    if (deviceDriver.launchAppByCommand(targetName)) {
+                        delay(speedMode.transitionWaitMs)
+                        continue
+                    }
+                }
                 val nodes = if (actionType != ActionType.HOME && actionType != ActionType.BACK && actionType != ActionType.WAIT) {
                     deviceDriver.captureUiNodes()
                 } else emptyList()

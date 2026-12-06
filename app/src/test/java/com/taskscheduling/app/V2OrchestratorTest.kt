@@ -423,4 +423,100 @@ class V2OrchestratorTest {
         assertEquals(null, repo.getWorkflow("wf-del-1"))
         assertTrue(repo.getWorkflow("wf-keep-2") != null)
     }
+
+    @Test
+    fun `hardcoded home first, command app launch, skip already open app, and open setting command`() = runBlocking {
+        assertEquals(
+            com.taskscheduling.app.assistant.CommandIntent.OPEN_SETTINGS,
+            com.taskscheduling.app.assistant.LocalCommandResolver().resolve("open setting")
+        )
+
+        val repo = createTempRepo()
+        val statusUpdates = mutableListOf<String>()
+        var homeCount = 0
+        val launchedApps = mutableListOf<String>()
+        val executedSteps = mutableListOf<WorkflowStep>()
+
+        val driver = object : V2DeviceDriver {
+            override suspend fun captureScreenshotBase64(): String? = null
+            override fun captureUiNodes(): List<V2UiNode> = listOf(
+                V2UiNode(text = "About tablet", clickable = true, centerX = 240, centerY = 800)
+            )
+            override fun collectDeviceContext(): DeviceContextInfo = DeviceContextInfo("Samsung", "Galaxy Tab A9", "OneUI", "14", 34, 800, 1340, 1.5f, "PORTRAIT")
+            override suspend fun executeStep(step: WorkflowStep): Boolean {
+                executedSteps.add(step)
+                return true
+            }
+            override suspend fun performHome(): Boolean {
+                homeCount++
+                return true
+            }
+            override suspend fun performBack(): Boolean = true
+            override fun launchAppByCommand(appName: String): Boolean {
+                launchedApps.add(appName)
+                return true
+            }
+            override fun getActivePackageName(): String? =
+                if (launchedApps.isNotEmpty()) "com.android.settings" else "com.sec.android.app.launcher"
+        }
+
+        val (server, _) = startStubHttpServer { path ->
+            if (path.contains("plan-workflow")) {
+                JSONObject().apply {
+                    put("goal", "Enable Developer Options")
+                    put("device", "Samsung Galaxy Tab A9")
+                    put("execution_mode", "fast")
+                    put("engine_used", "online_gemini:gemini-3.5-flash-lite")
+                    put("steps", org.json.JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("step_number", 1)
+                            put("expected_screen", "Home Screen")
+                            put("target_ui_element", "Settings")
+                            put("action_type", "TAP")
+                            put("gesture_type", "TAP")
+                            put("expected_result", "Open Settings")
+                        })
+                        put(JSONObject().apply {
+                            put("step_number", 2)
+                            put("expected_screen", "Settings")
+                            put("target_ui_element", "Settings")
+                            put("action_type", "TAP")
+                            put("gesture_type", "TAP")
+                            put("expected_result", "Duplicate open Settings should skip")
+                        })
+                        put(JSONObject().apply {
+                            put("step_number", 3)
+                            put("expected_screen", "Settings")
+                            put("target_ui_element", "About tablet")
+                            put("action_type", "TAP")
+                            put("gesture_type", "TAP")
+                            put("expected_result", "Open About tablet")
+                        })
+                    })
+                }.toString()
+            } else {
+                "{}"
+            }
+        }
+
+        try {
+            val orchestrator = V2AutomationOrchestrator(
+                persistenceRepository = repo,
+                serverClient = V2ServerClient(),
+                deviceDriver = driver,
+                serverUrlProvider = { "http://127.0.0.1:${server.localPort}" },
+                executionSpeedModeProvider = { ExecutionSpeedMode.FAST }
+            )
+            val result = orchestrator.executeGoal("Enable Developer Options") { msg ->
+                statusUpdates.add(msg)
+            }
+            assertTrue(result.success)
+            assertEquals(1, homeCount)
+            assertEquals(listOf("Settings"), launchedApps) // opened once via command, skipped duplicate!
+            assertEquals(1, executedSteps.size) // only "About tablet" executed via UI
+            assertTrue(statusUpdates.first().contains("1. [TAP] Settings"))
+        } finally {
+            server.close()
+        }
+    }
 }
