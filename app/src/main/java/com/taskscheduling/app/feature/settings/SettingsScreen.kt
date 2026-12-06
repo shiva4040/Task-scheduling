@@ -183,7 +183,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "v2.1 Laptop Server",
+                        text = "AI Laptop Server",
                         color = colors.textPrimary,
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.Bold
@@ -280,8 +280,16 @@ fun SettingsScreen(
             }
         }
 
-        // 1c. In-App Update Checker & Installer Card
-        var updateStatus by remember { mutableStateOf("Current: v2.2.3") }
+        // 1c. Dedicated App Version Box & In-App Update Installer
+        val installedPkgInfo = remember {
+            try {
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val installedVersionName = installedPkgInfo?.versionName ?: "2.2.4"
+        var updateStatus by remember { mutableStateOf("Installed: v$installedVersionName") }
         var latestApkUrl by remember { mutableStateOf("https://github.com/shiva4040/Task-scheduling/releases/latest/download/TaskScheduling.apk") }
         var downloadProgress by remember { mutableStateOf<Float?>(null) }
         var downloadedApkFile by remember { mutableStateOf<java.io.File?>(null) }
@@ -316,13 +324,34 @@ fun SettingsScreen(
 
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "App Updates",
-                    color = colors.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "App Version & Updates",
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(GlassIndigo.copy(alpha = 0.2f))
+                            .border(1.dp, GlassCyan.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "v$installedVersionName",
+                            color = GlassCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(text = updateStatus, color = colors.textSecondary, fontSize = 12.sp)
                 if (downloadProgress != null) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -1096,7 +1125,7 @@ fun SettingsScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Task Scheduling 1.0 (Official Release)\nNative Kotlin + Jetpack Compose + Whisper.cpp + AccessibilityService\nOffline-first touchless workflow execution",
+                    text = "Task Scheduling v$installedVersionName\nNative Kotlin + Jetpack Compose + Whisper.cpp + AccessibilityService\nHybrid AI & touchless workflow execution",
                     color = colors.textSecondary,
                     fontSize = 11.5.sp,
                     lineHeight = 16.sp
@@ -1152,9 +1181,12 @@ fun SettingsScreen(
             onDismissRequest = { showAboutDialog = false },
             title = { Text("About Task Scheduling", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
+                val aboutVer = try {
+                    context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.2.4"
+                } catch (_: Exception) { "2.2.4" }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Task Scheduling 1.0", fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                    Text("Version: 1.0 (Official Release)", color = colors.textSecondary, fontSize = 12.sp)
+                    Text("Task Scheduling v$aboutVer", fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                    Text("Version: v$aboutVer", color = colors.textSecondary, fontSize = 12.sp)
                     Text("Architecture: 100% Offline Native Android", color = colors.textSecondary, fontSize = 12.sp)
                     Text("Speech Engine: Whisper.cpp / Sherpa-ONNX / Vosk", color = colors.textSecondary, fontSize = 12.sp)
                     Text("Automation: Android AccessibilityService & Gesture Dispatch", color = colors.textSecondary, fontSize = 12.sp)

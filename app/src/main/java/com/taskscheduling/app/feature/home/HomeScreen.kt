@@ -191,21 +191,6 @@ fun HomeScreen(
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(GlassIndigo.copy(alpha = 0.16f))
-                        .border(1.dp, GlassCyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "v2.1",
-                        color = GlassCyan,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -347,8 +332,6 @@ fun HomeScreen(
                         if (controller != null) {
                             controller.addChatMessage(isUser = true, text = cmd)
                             controller.processCommand(cmd)
-                        } else {
-                            onNavigateToAssistant()
                         }
                     }
                 },
