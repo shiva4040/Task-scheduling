@@ -20,6 +20,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 # Force all HuggingFace / Torch downloads into d:\Shiva\code\Task scheduling\local_models\hf_cache
 os.environ["HF_HOME"] = str(HF_CACHE_DIR)
 os.environ["HUGGINGFACE_HUB_CACHE"] = str(HF_CACHE_DIR)
+os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 os.environ["TORCH_HOME"] = str(HF_CACHE_DIR / "torch")
 os.environ["TS_MODEL_DATA_DIR"] = str(DATA_DIR)
 
