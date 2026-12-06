@@ -54,7 +54,7 @@ class TaskPersistenceRepository(
         try {
             val jsonStr = tasksFile.readText()
             if (jsonStr.isBlank()) {
-                _tasks.value = MockDataProvider.tasks
+                _tasks.value = emptyList()
                 return
             }
             val jsonArray = JSONArray(jsonStr)
@@ -70,10 +70,10 @@ class TaskPersistenceRepository(
                     e.printStackTrace()
                 }
             }
-            _tasks.value = if (list.isNotEmpty()) list else MockDataProvider.tasks
+            _tasks.value = list
         } catch (e: Exception) {
             e.printStackTrace()
-            _tasks.value = MockDataProvider.tasks
+            _tasks.value = emptyList()
         }
     }
 

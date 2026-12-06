@@ -380,6 +380,9 @@ def _dict_to_step(
         target_area=gp_raw.get("target_area"),
         tap_count=int(gp_raw.get("tap_count") or (2 if gesture == "DOUBLE_TAP" else 1)),
         pinch_scale=float(gp_raw["pinch_scale"]) if gp_raw.get("pinch_scale") is not None else None,
+        scroll_strategy=gp_raw.get("scroll_strategy"),
+        max_scroll_attempts=int(gp_raw.get("max_scroll_attempts") or (5 if gesture in ("SCROLL", "SWIPE_UP", "SWIPE_DOWN") else 1)),
+        step_fraction=float(gp_raw["step_fraction"]) if gp_raw.get("step_fraction") is not None else (0.45 if gesture in ("SCROLL", "SWIPE_UP", "SWIPE_DOWN") else None),
     )
 
     target_ui = parsed.get("target_ui_element") or parsed.get("target_element")
@@ -675,16 +678,45 @@ async def validate_user_intent(req: ValidateIntentRequest) -> ValidateIntentResp
     )
 
 
+def _reason_short_goal(goal: str) -> str:
+    """Expands short or terse user queries into explicit Android UI intent before API planning."""
+    g = goal.strip()
+    gl = g.lower()
+    expansions = {
+        "wallpaper": "Change My Wallpaper using Home Screen -> Wallpaper and style -> Gallery",
+        "dev options": "Enable Developer Options in Settings -> About tablet -> Software information -> tap Build number 7 times",
+        "developer": "Enable Developer Options in Settings -> About tablet -> Software information -> tap Build number 7 times",
+        "multi window": "Turn on Multi Window setting in Settings -> Advanced features -> Multi window",
+        "split screen": "Turn on Multi Window setting in Settings -> Advanced features -> Multi window",
+        "wifi": "Open Settings -> Connections -> Wi-Fi",
+        "bluetooth": "Open Settings -> Connections -> Bluetooth",
+    }
+    for k, expanded in expansions.items():
+        if gl == k or (len(gl) <= 18 and k in gl):
+            return f"{g} (Interpreted Intent: {expanded})"
+    return g
+
+
 def _build_full_workflow_prompt(req: PlanWorkflowRequest) -> str:
     ctx = req.device_context
+    reasoned_goal = _reason_short_goal(req.goal)
     return f"""You are an Android UI automation planner.
-Generate a complete, step-by-step Android UI action plan for:
-Goal: "{req.goal}"
+First reason carefully about the user's goal (especially if short, terse, or a general question), then generate a complete, step-by-step Android UI action plan for:
+Goal: "{reasoned_goal}"
 Device: {ctx.manufacturer} {ctx.model} | UI Skin: {ctx.ui_skin} | Android {ctx.android_version} (API {ctx.api_level}) | Screen: {ctx.screen_width}x{ctx.screen_height} ({ctx.orientation})
 Execution Mode: {req.execution_mode}
 Max Steps: {req.max_steps}
 
 Supported gestures: TAP, DOUBLE_TAP, LONG_PRESS, SWIPE_UP, SWIPE_DOWN, SWIPE_LEFT, SWIPE_RIGHT, SCROLL, PINCH_IN, PINCH_OUT, BACK, WAIT, VERIFY_SCREEN, HOME, TEXT_INPUT.
+
+CRITICAL DETAIL RULES FOR SWIPE / SCROLL STEPS:
+- Whenever a target element may be off-screen inside a scrollable list/page, provide FULL swipe/scroll details in `gesture_parameters`:
+  - `direction`: exact swipe direction ("up", "down", "left", "right")
+  - `scroll_strategy`: "top_to_bottom_scan" (check top first, then scan down incrementally) or "incremental"
+  - `max_scroll_attempts`: 5 (number of small incremental swipes to search end-to-end)
+  - `step_fraction`: 0.45 (scroll 45% of screen height per swipe so no item is skipped)
+  - `start_x`, `start_y`, `end_x`, `end_y`, `duration_ms`, and `target_area`: exact coordinates and area
+  - `explanation`: clearly describe where to swipe, how far, and what element to check for after each scroll.
 
 Return STRICT JSON:
 {{
@@ -705,11 +737,15 @@ Return STRICT JSON:
         "end_y": <int or null>,
         "target_area": "<area or null>",
         "tap_count": <int>,
-        "pinch_scale": <float or null>
+        "pinch_scale": <float or null>,
+        "scroll_strategy": "<top_to_bottom_scan|incremental|null>",
+        "max_scroll_attempts": <int>,
+        "step_fraction": <float or null>
       }},
       "expected_result": "<expected result>",
       "verification_condition": "<verification condition>",
-      "label": "<short label>"
+      "label": "<short label>",
+      "explanation": "<detailed instruction including swipe/scroll bounds and what to look for>"
     }}
   ]
 }}"""

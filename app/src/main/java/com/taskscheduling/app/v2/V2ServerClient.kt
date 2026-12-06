@@ -77,7 +77,10 @@ data class V2PlannedStep(
     val verificationCondition: String = "",
     val tapCount: Int = 1,
     val usedVisionFallback: Boolean = false,
-    val requiresConfirmation: Boolean = false
+    val requiresConfirmation: Boolean = false,
+    val scrollStrategy: String? = null,
+    val maxScrollAttempts: Int = 1,
+    val stepFraction: Float? = null
 )
 
 data class V2VerifyResult(
@@ -246,7 +249,10 @@ class V2ServerClient(
             verificationCondition = resp.optString("verification_condition", ""),
             tapCount = gp?.optInt("tap_count", 1) ?: 1,
             usedVisionFallback = resp.optBoolean("used_vision_fallback", false),
-            requiresConfirmation = resp.optBoolean("requires_confirmation", false)
+            requiresConfirmation = resp.optBoolean("requires_confirmation", false),
+            scrollStrategy = if (gp == null || gp.isNull("scroll_strategy")) null else gp.optString("scroll_strategy"),
+            maxScrollAttempts = gp?.optInt("max_scroll_attempts", 1) ?: 1,
+            stepFraction = if (gp == null || gp.isNull("step_fraction")) null else gp.optDouble("step_fraction", 0.45).toFloat()
         )
     }
 

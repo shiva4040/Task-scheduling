@@ -36,14 +36,7 @@ class TaskRepositoryImpl(
     private val taskPersistence: TaskPersistenceRepository? = null
 ) : TaskRepository {
     private val _tasks = MutableStateFlow(
-        taskPersistence?.tasks?.value ?: MockDataProvider.tasks.map { task ->
-            val persisted = workflowPersistence?.getWorkflow(task.workflow.id)
-            if (persisted != null) {
-                task.copy(workflow = persisted)
-            } else {
-                task
-            }
-        }
+        taskPersistence?.tasks?.value ?: emptyList()
     )
 
     override fun getTasks(): Flow<List<Task>> = taskPersistence?.tasks ?: _tasks.asStateFlow()

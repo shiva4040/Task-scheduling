@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +29,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -251,29 +254,31 @@ fun HomeScreen(
             }
         }
 
-        // Compact Recent History Strip
-        if (activities.isNotEmpty()) {
+        // Dynamic Recent Questions / Commands (replaces static MockDataProvider history)
+        val recentQuestions = chatMessages.filter { it.isUser }.map { it.text }.distinct().takeLast(3).reversed()
+        if (recentQuestions.isNotEmpty()) {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Recent History",
+                text = "Recent Questions",
                 color = colors.textTertiary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
             )
             Spacer(modifier = Modifier.height(4.dp))
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                activities.take(3).forEach { act ->
+                recentQuestions.forEach { q ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(colors.surfaceSecondary)
+                            .clickable { viewModel.onCommandChange(q) }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = act.taskTitle,
+                            text = q,
                             color = colors.textSecondary,
                             fontSize = 12.sp,
                             maxLines = 1,
@@ -281,7 +286,7 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = act.status.name,
+                            text = "RE-RUN",
                             color = GlassCyan,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace
@@ -293,18 +298,19 @@ fun HomeScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Bottom Chatbot Input Bar (Type + Send + Live Continuous Whisper Mic)
+        // Bottom Chatbot Input Bar (Type + Send + Mic Mute + Live Continuous Whisper Mic)
+        var isMicMuted by remember { mutableStateOf(false) }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             OutlinedTextField(
                 value = uiState.commandText,
                 onValueChange = { viewModel.onCommandChange(it) },
                 placeholder = {
                     Text(
-                        if (isMicListening) "Listening (Whisper live)..." else "Type or speak a command...",
+                        if (isMicMuted) "Mic muted" else if (isMicListening) "Listening (Whisper live)..." else "Type or speak a command...",
                         fontSize = 13.sp
                     )
                 },
@@ -318,6 +324,27 @@ fun HomeScreen(
                 ),
                 modifier = Modifier.weight(1f)
             )
+
+            IconButton(
+                onClick = {
+                    isMicMuted = !isMicMuted
+                    if (isMicMuted && isMicListening) {
+                        whisperEngine.stopListening()
+                        isMicListening = false
+                    }
+                },
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(if (isMicMuted) Color(0xFFEF4444).copy(alpha = 0.22f) else colors.surfaceSecondary)
+                    .border(1.dp, if (isMicMuted) Color(0xFFEF4444) else colors.borderSubtle, CircleShape)
+            ) {
+                Icon(
+                    imageVector = if (isMicMuted) Icons.Default.MicOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = if (isMicMuted) "Unmute mic" else "Mute mic",
+                    tint = if (isMicMuted) Color(0xFFEF4444) else colors.textSecondary
+                )
+            }
 
             IconButton(
                 onClick = {
@@ -336,7 +363,7 @@ fun HomeScreen(
                     }
                 },
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .background(GlassIndigo)
             ) {
@@ -349,6 +376,9 @@ fun HomeScreen(
 
             IconButton(
                 onClick = {
+                    if (isMicMuted) {
+                        isMicMuted = false
+                    }
                     if (isMicListening) {
                         whisperEngine.stopListening()
                         isMicListening = false
@@ -365,7 +395,7 @@ fun HomeScreen(
                     }
                 },
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .background(if (isMicListening) Color(0xFFEF4444).copy(alpha = 0.22f) else GlassCyan.copy(alpha = 0.2f))
                     .border(1.dp, if (isMicListening) Color(0xFFEF4444) else GlassCyan, CircleShape)

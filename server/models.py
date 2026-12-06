@@ -60,6 +60,9 @@ class GestureParameters(BaseModel):
     target_area: Optional[str] = None
     tap_count: int = 1
     pinch_scale: Optional[float] = None
+    scroll_strategy: Optional[str] = None  # "top_to_bottom_scan" | "incremental"
+    max_scroll_attempts: int = 1
+    step_fraction: Optional[float] = None  # e.g., 0.45 of screen height per scroll
 
 
 class PlannedStepResponse(BaseModel):

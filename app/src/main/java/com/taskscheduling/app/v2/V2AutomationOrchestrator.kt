@@ -377,9 +377,58 @@ class V2AutomationOrchestrator(
                 )
 
                 val taps = planned.tapCount.coerceIn(1, 10)
-                repeat(taps) {
-                    deviceDriver.executeStep(step)
-                    if (taps > 1) delay(120L)
+                val isScrollStep = actionType in listOf(ActionType.SCROLL, ActionType.SWIPE_UP, ActionType.SWIPE_DOWN) &&
+                    !targetName.isNullOrBlank() &&
+                    (planned.maxScrollAttempts > 1 || planned.scrollStrategy == "top_to_bottom_scan")
+
+                if (isScrollStep) {
+                    val q = targetName!!.lowercase()
+                    fun hasTargetVisible(): Boolean = deviceDriver.captureUiNodes().any { n ->
+                        val c = "${n.text} ${n.contentDesc} ${n.resourceId}".lowercase()
+                        c == q || c.contains(q)
+                    }
+
+                    if (!hasTargetVisible()) {
+                        val w = deviceCtx.screenWidth.coerceAtLeast(720)
+                        val h = deviceCtx.screenHeight.coerceAtLeast(1280)
+                        val cx = w / 2
+                        val frac = (planned.stepFraction ?: 0.45f).coerceIn(0.25f, 0.7f)
+                        val deltaY = (h * frac).toInt()
+
+                        // Top-to-bottom scan: scroll up once first to ensure we don't miss items above
+                        if (planned.scrollStrategy == "top_to_bottom_scan") {
+                            val topStep = step.copy(
+                                actionType = ActionType.SWIPE_DOWN,
+                                type = ActionType.SWIPE_DOWN,
+                                startX = cx,
+                                startY = (h * 0.30f).toInt(),
+                                endX = cx,
+                                endY = (h * 0.75f).toInt()
+                            )
+                            deviceDriver.executeStep(topStep)
+                            delay(speedMode.transitionWaitMs)
+                        }
+
+                        val attempts = planned.maxScrollAttempts.coerceIn(1, 8)
+                        for (attempt in 1..attempts) {
+                            if (hasTargetVisible()) break
+                            val sy = (h * 0.75f).toInt()
+                            val ey = (sy - deltaY).coerceAtLeast((h * 0.15f).toInt())
+                            val incStep = step.copy(
+                                startX = cx,
+                                startY = sy,
+                                endX = cx,
+                                endY = ey
+                            )
+                            deviceDriver.executeStep(incStep)
+                            delay(speedMode.transitionWaitMs)
+                        }
+                    }
+                } else {
+                    repeat(taps) {
+                        deviceDriver.executeStep(step)
+                        if (taps > 1) delay(120L)
+                    }
                 }
                 recordedSteps.add(step)
                 history.add(
