@@ -222,6 +222,7 @@ h1 {
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 20px;
+  min-width: 0;
 }
 
 .card h3 {
@@ -247,6 +248,7 @@ pre {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 14px;
+  max-width: 100%;
   overflow-x: auto;
   color: #d1d5db;
   margin-bottom: 12px;
