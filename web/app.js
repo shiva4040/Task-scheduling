@@ -60,15 +60,31 @@ renderMode("cached");
 fetch("https://api.github.com/repos/shiva4040/Task-scheduling/releases/latest")
   .then(res => (res.ok ? res.json() : null))
   .then(release => {
-    if (!release || !Array.isArray(release.assets)) return;
-    const apk = release.assets.find(a => a.name && a.name.endsWith(".apk"));
-    if (!apk) return;
+    if (!release) return;
+    const tag = release.tag_name || "latest";
+    const navVer = document.getElementById("nav-version");
+    if (navVer) navVer.textContent = tag;
+
     const btn = document.getElementById("apk-download-btn");
     const meta = document.getElementById("release-meta");
-    if (btn && apk.browser_download_url) btn.href = apk.browser_download_url;
-    if (meta && apk.size) {
-      const mb = (apk.size / (1024 * 1024)).toFixed(1);
-      meta.innerHTML = `<code>${release.tag_name} (${mb} MB)</code>`;
+    const apk = Array.isArray(release.assets)
+      ? release.assets.find(a => a.name && a.name.endsWith(".apk"))
+      : null;
+
+    if (btn) {
+      btn.textContent = `Download Latest APK (${tag})`;
+      if (apk && apk.browser_download_url) {
+        btn.href = apk.browser_download_url;
+        btn.setAttribute("download", apk.name || "TaskScheduling.apk");
+      }
+    }
+    if (meta) {
+      if (apk && apk.size) {
+        const mb = (apk.size / (1024 * 1024)).toFixed(1);
+        meta.innerHTML = `<code>${tag} (${mb} MB)</code>`;
+      } else {
+        meta.innerHTML = `<code>${tag}</code>`;
+      }
     }
   })
   .catch(() => {});
