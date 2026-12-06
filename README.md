@@ -47,9 +47,11 @@
 
 ## 📥 Download & Installation
 
+* **Official Web Portal:** [task-scheduling4040.vercel.app](https://task-scheduling4040.vercel.app/)
+
 ### Option 1: Direct APK Download (GitHub Releases)
 
-1. Navigate to the official [Task Scheduling Releases Page](https://github.com/shiva4040/Task-scheduling/releases/tag/v1.0.0).
+1. Navigate to the official [Task Scheduling v2.0 Releases Page](https://github.com/shiva4040/Task-scheduling/releases/tag/v2.0.0-latest) (or [v1.0.0](https://github.com/shiva4040/Task-scheduling/releases/tag/v1.0.0)).
 2. Download the `app-debug.apk` asset.
 3. On your Android device, open the downloaded file.
 4. If prompted, allow installation of unknown apps from your browser or file manager.
