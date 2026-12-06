@@ -1,8 +1,8 @@
-# Task Scheduling — Version 1.0
+# Task Scheduling — Version 2.0
 
-> **Offline Voice Assistance & Recorded Device Automation for Android**
+> **Hybrid Voice Assistance, Self-Hosted AI UI Vision & Instant Recorded Device Automation for Android**
 
-**Task Scheduling** is a native Kotlin Android application built with Jetpack Compose that empowers users to automate device actions and schedule complex multi-step mobile workflows through physical coordinate recording, accessibility automation, and 100% on-device offline voice recognition.
+**Task Scheduling** is a native Kotlin Android application built with Jetpack Compose that empowers users to automate device actions across all Android 8.0–15 phones and tablets. Version 2.0 adds a self-hosted laptop AI server, hybrid online/offline Whisper speech recognition, cache-first instant replay, end-of-action auto-verification, and 24-hour silent screen-off refresh.
 
 ---
 
