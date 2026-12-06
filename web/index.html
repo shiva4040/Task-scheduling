@@ -3,28 +3,20 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Task Scheduling v2.0 — AI Mobile Automation &amp; Hybrid Voice Assistant</title>
-  <meta name="description" content="Native Android Accessibility &amp; AI Vision Automation with Hybrid Online/Offline Whisper STT, Cache-First Replay, End-of-Action Verification, and 24h Silent Refresh." />
+  <title>Task Scheduling — Android Automation &amp; Voice Assistant</title>
+  <meta name="description" content="Android Accessibility automation with hybrid online/offline Whisper voice recognition, local step caching, and a self-hosted laptop vision server." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="bg-orb bg-orb-1"></div>
-  <div class="bg-orb bg-orb-2"></div>
-
-  <header class="topbar">
-    <div class="container topbar-inner">
-      <div class="brand">
-        <span class="orb-dot"></span>
-        <span class="brand-name">Task Scheduling</span>
-        <span class="badge">v2.0</span>
-      </div>
-      <nav class="nav-links">
-        <a href="#analyzer">Architecture</a>
-        <a href="#features">Capabilities</a>
-        <a href="#security">Security</a>
+  <header class="header">
+    <div class="container header-inner">
+      <a class="brand" href="#">Task Scheduling <span class="version">v2.0</span></a>
+      <nav class="nav">
+        <a href="#how-it-works">How it works</a>
+        <a href="#architecture">Architecture</a>
         <a href="#setup">Setup</a>
         <a href="https://github.com/shiva4040/Task-scheduling" target="_blank" rel="noopener">GitHub</a>
       </nav>
@@ -32,173 +24,116 @@
   </header>
 
   <main>
-    <!-- Hero -->
     <section class="hero container">
-      <div class="hero-copy">
-        <div class="pill">Android 8.0–15 • Accessibility + Local GPU Vision • Offline-Ready</div>
-        <h1>Voice-First Android Automation.<br /><span class="gradient-text">Zero-Latency Replay.</span></h1>
-        <p class="subtitle">
-          Task Scheduling v2.0 pairs an on-device Jetpack Compose Accessibility Assistant with your
-          own laptop AI server. It discovers UI steps once, saves them locally for instant offline
-          replay, verifies outcomes at the end of every action, and refreshes silently every 24 hours.
-        </p>
-        <div class="cta-row">
-          <a id="apk-download-btn" class="btn btn-primary" href="https://github.com/shiva4040/Task-scheduling/releases/download/v2.0.0-latest/app-debug.apk" target="_blank" rel="noopener">
-            ⬇ Download v2.0 APK
-          </a>
-          <a class="btn btn-secondary" href="https://github.com/shiva4040/Task-scheduling/releases/tag/v2.0.0-latest" target="_blank" rel="noopener">
-            Release Notes
-          </a>
-          <a class="btn btn-ghost" href="#analyzer">Inspect System Flow</a>
-        </div>
-        <div class="meta-strip">
-          <span><strong>Package:</strong> <code>com.taskscheduling.app</code></span>
-          <span><strong>ABI:</strong> <code>arm64-v8a</code></span>
-          <span id="release-meta"><strong>Build:</strong> <code>v2.0.0-latest</code></span>
-        </div>
+      <p class="eyebrow">Android 8.0–15 · Accessibility Automation · Self-Hosted</p>
+      <h1>Automate Android tasks by voice, without cloud lock-in.</h1>
+      <p class="lead">
+        Task Scheduling pairs an on-device Android Accessibility assistant with your own laptop server.
+        New tasks are analyzed once, saved as local tap-and-swipe steps for instant offline replay,
+        and verified after execution.
+      </p>
+
+      <div class="actions">
+        <a id="apk-download-btn" class="btn btn-primary" href="https://github.com/shiva4040/Task-scheduling/releases/download/v2.0.0-latest/app-debug.apk" target="_blank" rel="noopener">
+          Download APK (v2.0)
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/shiva4040/Task-scheduling/releases/tag/v2.0.0-latest" target="_blank" rel="noopener">
+          Release Notes
+        </a>
+        <a class="btn btn-link" href="https://github.com/shiva4040/Task-scheduling" target="_blank" rel="noopener">
+          Source Code →
+        </a>
       </div>
 
-      <div class="hero-card glass">
-        <div class="card-header">
-          <span class="status-dot"></span>
-          <span>Live Software Telemetry Profile</span>
-        </div>
-        <div class="spec-grid">
-          <div class="spec-item">
-            <span class="spec-label">Voice STT</span>
-            <span class="spec-val">Hybrid Online + Whisper.cpp</span>
-          </div>
-          <div class="spec-item">
-            <span class="spec-label">UI Grounding</span>
-            <span class="spec-val">Accessibility Tree + Local VLM</span>
-          </div>
-          <div class="spec-item">
-            <span class="spec-label">Replay Latency</span>
-            <span class="spec-val">&lt; 50ms (Cached Steps)</span>
-          </div>
-          <div class="spec-item">
-            <span class="spec-label">Server Discovery</span>
-            <span class="spec-val">UDP LAN + SHA-256 Verified</span>
-          </div>
-          <div class="spec-item">
-            <span class="spec-label">Self-Healing</span>
-            <span class="spec-val">End-of-Action Auto-Revise</span>
-          </div>
-          <div class="spec-item">
-            <span class="spec-label">Background Sync</span>
-            <span class="spec-val">24h Silent Screen-Off Refresh</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Interactive Software Analyzer -->
-    <section id="analyzer" class="container section">
-      <div class="section-head">
-        <h2>Software Architecture Analyzer</h2>
-        <p>Inspect how Task Scheduling v2.0 executes commands from voice input to verified completion.</p>
-      </div>
-
-      <div class="analyzer-tabs">
-        <button class="tab-btn active" data-mode="cached">Cached Replay (Instant / Offline)</button>
-        <button class="tab-btn" data-mode="discovery">First-Time AI Discovery</button>
-        <button class="tab-btn" data-mode="refresh">24h Silent Refresh</button>
-      </div>
-
-      <div class="analyzer-panel glass" id="analyzer-panel">
-        <!-- Populated by app.js -->
-      </div>
-    </section>
-
-    <!-- Core Capabilities -->
-    <section id="features" class="container section">
-      <div class="section-head">
-        <h2>Core Engineering Capabilities</h2>
-        <p>Built across native Kotlin (Jetpack Compose) and Python FastAPI.</p>
-      </div>
-      <div class="cards-grid">
-        <article class="feature-card glass">
-          <h3>1. Hybrid Online / Offline STT</h3>
-          <p>Automatically routes speech through fast online Whisper APIs when connected, and seamlessly falls back to embedded <code>Whisper.cpp (ggml-tiny-q5_1)</code> when offline.</p>
-        </article>
-        <article class="feature-card glass">
-          <h3>2. Device &amp; UI-Skin Context</h3>
-          <p>Captures manufacturer, model, Android API level, screen resolution, and UI skin (<code>OneUI</code>, <code>MIUI</code>, <code>HyperOS</code>, <code>ColorOS</code>, <code>Pixel UI</code>) for accurate UI grounding.</p>
-        </article>
-        <article class="feature-card glass">
-          <h3>3. Cache-First Step Recording</h3>
-          <p>First-time AI discovery records every tap, swipe, and Home action into atomic local JSON storage so future runs execute immediately without waiting for AI inference.</p>
-        </article>
-        <article class="feature-card glass">
-          <h3>4. End-of-Action Auto-Repair</h3>
-          <p>Verifies the final screen state after a workflow completes. If an unexpected screen or error appears, the orchestrator automatically resets and revises the steps.</p>
-        </article>
-        <article class="feature-card glass">
-          <h3>5. 24-Hour Screen-Off Refresh</h3>
-          <p>Runs silently via <code>AlarmManager</code> only when <code>!PowerManager.isInteractive</code>, keeping cached coordinates up to date without ever interrupting the user.</p>
-        </article>
-        <article class="feature-card glass">
-          <h3>6. Pluggable Laptop &amp; Cloud AI</h3>
-          <p>Switch cleanly between <code>local_hybrid</code>, <code>local_vlm</code> (Ollama <code>qwen2.5vl:3b</code> on RTX 3050), <code>online_gemini</code>, and <code>online_openai</code>.</p>
-        </article>
-      </div>
-    </section>
-
-    <!-- Security Section -->
-    <section id="security" class="container section">
-      <div class="security-box glass">
+      <dl class="specs">
         <div>
-          <h2>Zero-Trust LAN Security</h2>
+          <dt>Package</dt>
+          <dd><code>com.taskscheduling.app</code></dd>
+        </div>
+        <div>
+          <dt>Architecture</dt>
+          <dd><code>arm64-v8a</code></dd>
+        </div>
+        <div>
+          <dt>Latest Build</dt>
+          <dd id="release-meta"><code>v2.0.0-latest</code></dd>
+        </div>
+        <div>
+          <dt>Offline Voice</dt>
+          <dd><code>Whisper.cpp (q5_1)</code></dd>
+        </div>
+      </dl>
+    </section>
+
+    <section id="how-it-works" class="section container">
+      <h2>How it works</h2>
+      <div class="grid-3">
+        <div class="card">
+          <h3>Hybrid voice recognition</h3>
           <p>
-            Every v2 API endpoint requires a cryptographically random <code>X-TS-Token</code>
-            verified in constant time (<code>hmac.compare_digest</code>). Automatic LAN discovery
-            never broadcasts the secret token — it matches a 12-char <code>SHA-256</code> server
-            fingerprint so your phone pairs <strong>only</strong> with your own laptop server.
+            Uses a fast online speech-to-text endpoint when connected, and falls back
+            automatically to on-device <code>Whisper.cpp</code> whenever internet is unavailable.
           </p>
         </div>
-        <div class="code-box">
-<pre><code>GET  /health              → Server status &amp; active mode
-POST /v2/plan-step        → Protected (X-TS-Token)
-POST /v2/verify-action    → Protected (X-TS-Token)
-POST /v2/refresh-workflow → Protected (X-TS-Token)
-POST /v2/stt              → Protected (X-TS-Token)</code></pre>
+        <div class="card">
+          <h3>Learn once, replay offline</h3>
+          <p>
+            On a new command, the app sends device metadata, a screenshot, and Accessibility UI nodes
+            to your laptop server. The discovered steps are saved locally for instant future replay.
+          </p>
+        </div>
+        <div class="card">
+          <h3>End verification &amp; 24h sync</h3>
+          <p>
+            After replaying a workflow, the final screen is checked to catch UI changes or errors.
+            A silent 24-hour refresh runs only while the screen is off.
+          </p>
         </div>
       </div>
     </section>
 
-    <!-- Setup Guide -->
-    <section id="setup" class="container section">
-      <div class="section-head">
-        <h2>Quick Start &amp; Installation</h2>
-        <p>Get running on Android and your Laptop in under 3 minutes.</p>
+    <section id="architecture" class="section container">
+      <div class="section-header">
+        <h2>Execution modes</h2>
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-mode="cached" type="button">Cached replay</button>
+          <button class="tab" data-mode="discovery" type="button">First-time discovery</button>
+          <button class="tab" data-mode="refresh" type="button">24h silent refresh</button>
+        </div>
       </div>
-      <div class="cards-grid two-col">
-        <div class="feature-card glass">
-          <h3>Android App Setup</h3>
-          <ol class="steps-list">
-            <li>Download and install <code>app-debug.apk</code> (Android 8.0+, API 26–35).</li>
-            <li>Enable <strong>Accessibility Service</strong> for <em>Task Scheduling</em>.</li>
-            <li>Allow <strong>Display over other apps</strong> and <strong>Microphone</strong>.</li>
-            <li>Open <strong>Bot Settings → Version 2.0</strong>, paste your Pairing Token, and tap <strong>Auto-Find Server</strong>.</li>
+      <div id="flow-panel" class="flow-panel"></div>
+    </section>
+
+    <section id="setup" class="section container">
+      <h2>Setup</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>1. Android App</h3>
+          <ol class="list">
+            <li>Install <code>app-debug.apk</code> on Android 8.0+ (API 26–35).</li>
+            <li>Enable <strong>Accessibility Service</strong> for Task Scheduling.</li>
+            <li>Grant <strong>Display over other apps</strong> and <strong>Microphone</strong> permissions.</li>
+            <li>In <strong>Bot Settings → Version 2.0</strong>, enter your Pairing Token and tap <strong>Auto-Find Server</strong>.</li>
           </ol>
         </div>
-        <div class="feature-card glass">
-          <h3>Laptop AI Server Setup</h3>
-          <div class="code-box">
-<pre><code>git clone https://github.com/shiva4040/Task-scheduling.git
+        <div class="card">
+          <h3>2. Laptop Server</h3>
+          <pre><code>git clone https://github.com/shiva4040/Task-scheduling.git
 cd "Task-scheduling/server"
 pip install -r requirements.txt
 python main.py</code></pre>
-          </div>
-          <p class="muted">Copy the printed <code>X-TS-Token</code> into the Android app's Bot Settings.</p>
+          <p class="note">
+            Every <code>/v2/*</code> endpoint requires the <code>X-TS-Token</code> header printed on startup.
+            LAN auto-discovery verifies a 12-character SHA-256 fingerprint before pairing.
+          </p>
         </div>
       </div>
     </section>
   </main>
 
   <footer class="footer container">
-    <span>Task Scheduling v2.0 • Built for Offline &amp; Hybrid Android Automation</span>
-    <a href="https://github.com/shiva4040/Task-scheduling" target="_blank" rel="noopener">View Source on GitHub →</a>
+    <span>Task Scheduling</span>
+    <a href="https://github.com/shiva4040/Task-scheduling" target="_blank" rel="noopener">github.com/shiva4040/Task-scheduling</a>
   </footer>
 
   <script src="/app.js"></script>
