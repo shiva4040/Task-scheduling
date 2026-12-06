@@ -177,6 +177,35 @@ class V2AutomationOrchestrator(
         val recordedSteps = mutableListOf<WorkflowStep>()
         val history = mutableListOf<V2StepHistoryItem>()
 
+        // Pre-flight intent validation & high-level plan preview (shown in chat before execution)
+        val validation = serverClient.validateIntent(
+            serverUrl = serverUrlProvider(),
+            goal = goal,
+            deviceContext = deviceCtx,
+            apiToken = serverTokenProvider()
+        ).getOrNull()
+
+        if (validation != null) {
+            if (!validation.valid || !validation.canHandle) {
+                val reason = validation.clarificationNeeded ?: "Cannot handle this input."
+                onStatusUpdate?.invoke(reason)
+                return V2ExecutionResult(
+                    success = false,
+                    usedCachedWorkflow = false,
+                    verifiedAtEnd = false,
+                    revisedWorkflow = existingWorkflowId != null,
+                    stepsExecuted = 0,
+                    message = reason
+                )
+            }
+            if (validation.suggestedStepsPreview.isNotEmpty()) {
+                val planText = validation.suggestedStepsPreview
+                    .mapIndexed { idx, s -> "${idx + 1}. $s" }
+                    .joinToString("\n")
+                onStatusUpdate?.invoke("Planned Steps:\n$planText")
+            }
+        }
+
         // Always start from Home screen before performing any discovered action
         onStatusUpdate?.invoke("Going to Home screen...")
         deviceDriver.performHome()

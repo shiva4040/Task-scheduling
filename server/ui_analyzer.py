@@ -412,7 +412,7 @@ async def refresh_cached_workflow(req: RefreshWorkflowRequest) -> RefreshWorkflo
 
 
 async def validate_user_intent(req: ValidateIntentRequest) -> ValidateIntentResponse:
-    """Validates any user input before execution: checks clarity, safety, and actionability."""
+    """Validates any user input and produces a device-aware high-level step plan before grounding."""
     t0 = time.perf_counter()
     raw = req.goal.strip()
     if len(raw) < 2 or not re.search(r"[a-zA-Z0-9\u0900-\u097F]", raw):
@@ -435,15 +435,60 @@ async def validate_user_intent(req: ValidateIntentRequest) -> ValidateIntentResp
             latency_ms=int((time.perf_counter() - t0) * 1000),
         )
 
+    ctx = req.device_context
+    plan_steps: List[str] = []
+
+    # Try local Ollama model first for a dynamic, device-aware plan outline
+    try:
+        plan_prompt = (
+            f"Device: {ctx.manufacturer} {ctx.model} ({ctx.ui_skin}, Android {ctx.android_version}).\n"
+            f"User Goal: \"{raw}\"\n"
+            "List 3 to 6 short, logical Android UI navigation steps (including swipe/scroll where needed) "
+            "to accomplish this goal. Return STRICT JSON: {\"steps\": [\"step 1\", \"step 2\", ...]}"
+        )
+        parsed, _ = await _call_ollama(plan_prompt, screenshot_b64=None, use_vision=False)
+        if isinstance(parsed.get("steps"), list) and parsed["steps"]:
+            plan_steps = [str(s) for s in parsed["steps"][:8]]
+    except Exception:
+        pass
+
+    # Fast deterministic fallback plan outline if Ollama isn't running
+    if not plan_steps:
+        skin = ctx.ui_skin or "Android"
+        if "wallpaper" in lower or "वॉलपेपर" in lower:
+            wp_menu = "Wallpaper and style" if "oneui" in skin.lower() or "pixel" in skin.lower() else "Wallpaper"
+            plan_steps = [
+                "Go to Home Screen",
+                "Swipe up or locate Settings",
+                f"Tap {wp_menu}",
+                "Tap Change wallpapers / select image",
+                "Tap Set / Apply to confirm",
+            ]
+        elif "bluetooth" in lower or "ब्लूटूथ" in lower:
+            plan_steps = [
+                "Go to Home Screen",
+                "Swipe down Quick Settings or open Settings",
+                "Open Connections / Bluetooth",
+                "Toggle Bluetooth ON",
+            ]
+        elif "wifi" in lower or "wi-fi" in lower:
+            plan_steps = [
+                "Go to Home Screen",
+                "Open Settings -> Network / Connections",
+                "Tap Wi-Fi and select network",
+            ]
+        else:
+            plan_steps = [
+                "Go to Home Screen",
+                f"Swipe/scroll to locate app or setting for '{raw}'",
+                "Tap target control and complete action",
+            ]
+
     return ValidateIntentResponse(
         valid=True,
         can_handle=True,
-        understood_intent=f"Automate '{raw}' on {req.device_context.manufacturer} {req.device_context.model} ({req.device_context.ui_skin})",
+        understood_intent=f"Automate '{raw}' on {ctx.manufacturer} {ctx.model} ({skin if not plan_steps else ctx.ui_skin})",
         clarification_needed=None,
-        suggested_steps_preview=[
-            "Go to Home Screen",
-            f"Inspect screen & locate controls for '{raw}'",
-            "Execute coordinate taps/swipes & verify final screen",
-        ],
+        suggested_steps_preview=plan_steps,
         latency_ms=int((time.perf_counter() - t0) * 1000),
     )

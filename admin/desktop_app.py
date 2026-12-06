@@ -12,7 +12,9 @@ import base64
 import io
 import json
 import os
+import shutil
 import subprocess
+import sys
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -48,6 +50,7 @@ class AdminDesktopApp:
         self._setup_styles()
         self._build_menu()
         self._build_layout()
+        self._ensure_windows_shortcuts()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._poll_loop()
 
@@ -247,8 +250,40 @@ class AdminDesktopApp:
         btn_row = ttk.Frame(frame, style="Card.TFrame")
         btn_row.pack(anchor="w")
         ttk.Button(btn_row, text="Save Settings", style="Accent.TButton", command=self._save_and_notify).pack(side="left", padx=(0, 8))
-        ttk.Button(btn_row, text="Test Connection", command=self._fetch_once).pack(side="left")
+        ttk.Button(btn_row, text="Test Connection", command=self._fetch_once).pack(side="left", padx=(0, 8))
+        ttk.Button(btn_row, text="Create Desktop Shortcut", command=lambda: self._ensure_windows_shortcuts(force=True)).pack(side="left")
         return frame
+
+    def _ensure_windows_shortcuts(self, force: bool = False):
+        if os.name != "nt" or not getattr(sys, "frozen", False):
+            return
+        try:
+            install_dir = Path(os.getenv("LOCALAPPDATA", Path.home())) / "Programs" / "TaskSchedulingAdmin"
+            install_exe = install_dir / "TaskSchedulingAdmin.exe"
+            desktop_lnk = Path.home() / "Desktop" / "Task Scheduling Admin.lnk"
+            start_lnk = Path(os.getenv("APPDATA", Path.home())) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Task Scheduling Admin.lnk"
+
+            if not force and desktop_lnk.exists() and install_exe.exists():
+                return
+
+            install_dir.mkdir(parents=True, exist_ok=True)
+            src_exe = Path(sys.executable)
+            if src_exe.resolve() != install_exe.resolve():
+                shutil.copy2(src_exe, install_exe)
+
+            ps_cmd = (
+                "$ws = New-Object -ComObject WScript.Shell; "
+                f"foreach ($p in @('{desktop_lnk}', '{start_lnk}')) {{ "
+                "$s = $ws.CreateShortcut($p); "
+                f"$s.TargetPath = '{install_exe}'; "
+                f"$s.WorkingDirectory = '{install_dir}'; "
+                "$s.Save() }"
+            )
+            subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd], check=False)
+            if force:
+                messagebox.showinfo("Installed", "Desktop & Start Menu shortcuts created!")
+        except Exception:
+            pass
 
     def _browse_server_script(self):
         path = filedialog.askopenfilename(title="Select server/main.py", filetypes=[("Python", "*.py")])

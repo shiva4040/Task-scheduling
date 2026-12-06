@@ -155,25 +155,33 @@ class V2OrchestratorTest {
     fun `first-time AI discovery loop plans steps, executes them, returns Home, and saves workflow`() = runBlocking {
         val repo = createTempRepo()
         var planCalls = 0
-        val (server, _) = startStubHttpServer {
-            planCalls++
-            if (planCalls == 1) {
+        val (server, _) = startStubHttpServer { path ->
+            if (path.contains("validate-intent")) {
                 JSONObject().apply {
-                    put("action_type", "TAP")
-                    put("x", 200)
-                    put("y", 300)
-                    put("label", "Tap Settings")
-                    put("target_element", "Settings")
-                    put("is_done", false)
+                    put("valid", true)
+                    put("can_handle", true)
+                    put("understood_intent", "Change my wallpaper")
                 }.toString()
             } else {
-                JSONObject().apply {
-                    put("action_type", "DONE")
-                    put("x", 0)
-                    put("y", 0)
-                    put("label", "Done")
-                    put("is_done", true)
-                }.toString()
+                planCalls++
+                if (planCalls == 1) {
+                    JSONObject().apply {
+                        put("action_type", "TAP")
+                        put("x", 200)
+                        put("y", 300)
+                        put("label", "Tap Settings")
+                        put("target_element", "Settings")
+                        put("is_done", false)
+                    }.toString()
+                } else {
+                    JSONObject().apply {
+                        put("action_type", "DONE")
+                        put("x", 0)
+                        put("y", 0)
+                        put("label", "Done")
+                        put("is_done", true)
+                    }.toString()
+                }
             }
         }
 
@@ -218,7 +226,13 @@ class V2OrchestratorTest {
         var verifyCalls = 0
         var planCalls = 0
         val (server, _) = startStubHttpServer { path ->
-            if (path.contains("verify-action")) {
+            if (path.contains("validate-intent")) {
+                JSONObject().apply {
+                    put("valid", true)
+                    put("can_handle", true)
+                    put("understood_intent", "Change my wallpaper")
+                }.toString()
+            } else if (path.contains("verify-action")) {
                 verifyCalls++
                 JSONObject().apply {
                     put("verified", false)

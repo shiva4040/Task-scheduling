@@ -86,6 +86,14 @@ data class V2HealthInfo(
     val modelMode: String
 )
 
+data class V2ValidateIntentResult(
+    val valid: Boolean,
+    val canHandle: Boolean,
+    val understoodIntent: String,
+    val clarificationNeeded: String?,
+    val suggestedStepsPreview: List<String>
+)
+
 /**
  * Lightweight HTTP client for the Task Scheduling v2 Laptop/Remote FastAPI Server.
  */
@@ -93,6 +101,35 @@ class V2ServerClient(
     private val connectTimeoutMs: Int = 4000,
     private val readTimeoutMs: Int = 20000
 ) {
+
+    suspend fun validateIntent(
+        serverUrl: String,
+        goal: String,
+        deviceContext: DeviceContextInfo,
+        apiToken: String = ""
+    ): Result<V2ValidateIntentResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject().apply {
+                put("goal", goal)
+                put("device_context", deviceContext.toJson())
+            }
+            val resp = postJson("${serverUrl.trimEnd('/')}/v2/validate-intent", payload, apiToken)
+            val stepsArr = resp.optJSONArray("suggested_steps_preview")
+            val preview = mutableListOf<String>()
+            if (stepsArr != null) {
+                for (i in 0 until stepsArr.length()) {
+                    preview.add(stepsArr.optString(i))
+                }
+            }
+            V2ValidateIntentResult(
+                valid = resp.optBoolean("valid", true),
+                canHandle = resp.optBoolean("can_handle", true),
+                understoodIntent = resp.optString("understood_intent", goal),
+                clarificationNeeded = if (resp.isNull("clarification_needed")) null else resp.optString("clarification_needed"),
+                suggestedStepsPreview = preview
+            )
+        }
+    }
 
     suspend fun checkHealth(serverUrl: String): Result<V2HealthInfo> = withContext(Dispatchers.IO) {
         runCatching {
