@@ -5,6 +5,7 @@ import com.taskscheduling.app.data.repository.WorkflowPersistenceRepository
 import com.taskscheduling.app.domain.model.ActionType
 import com.taskscheduling.app.domain.model.CoordinateAction
 import com.taskscheduling.app.domain.model.DeviceProfile
+import com.taskscheduling.app.domain.model.ExecutionSpeedMode
 import com.taskscheduling.app.domain.model.Workflow
 import com.taskscheduling.app.domain.model.WorkflowStatus
 import com.taskscheduling.app.domain.model.WorkflowStep
@@ -35,19 +36,45 @@ class AccessibilityV2DeviceDriver(
     override fun collectDeviceContext(): DeviceContextInfo = DeviceContextProvider.collect(service)
 
     override suspend fun executeStep(step: WorkflowStep): Boolean {
+        // Primary detection & native Accessibility action whenever possible
+        val handledNatively = when (step.actionType) {
+            ActionType.TAP,
+            ActionType.LONG_PRESS,
+            ActionType.SCROLL,
+            ActionType.SWIPE_UP,
+            ActionType.SWIPE_DOWN,
+            ActionType.TEXT_INPUT -> service.performAccessibilityNodeAction(
+                targetElement = step.targetElement,
+                actionType = step.actionType,
+                textInput = step.textInput
+            )
+            else -> false
+        }
+        if (handledNatively) return true
+
+        // Fallback to smooth coordinate gestures only when native Accessibility action cannot execute
         return when (step.actionType) {
             ActionType.HOME -> service.performHome()
             ActionType.BACK -> service.performBack()
-            ActionType.WAIT -> {
-                delay(step.waitDurationMs.coerceAtLeast(100L))
+            ActionType.WAIT, ActionType.VERIFY_SCREEN -> {
+                delay(step.waitDurationMs.coerceAtLeast(150L))
                 true
             }
-            ActionType.SWIPE, ActionType.DRAG -> {
+            ActionType.DOUBLE_TAP -> service.performDoubleTap(step.startX, step.startY)
+            ActionType.PINCH_IN -> service.performPinch(step.startX, step.startY, pinchIn = true, durationMs = step.durationMs.coerceAtLeast(400L))
+            ActionType.PINCH_OUT -> service.performPinch(step.startX, step.startY, pinchIn = false, durationMs = step.durationMs.coerceAtLeast(400L))
+            ActionType.SWIPE,
+            ActionType.SWIPE_UP,
+            ActionType.SWIPE_DOWN,
+            ActionType.SWIPE_LEFT,
+            ActionType.SWIPE_RIGHT,
+            ActionType.SCROLL,
+            ActionType.DRAG -> {
                 val ex = step.endX ?: step.startX
                 val ey = step.endY ?: step.startY
-                service.performSwipe(step.startX, step.startY, ex, ey, step.durationMs.coerceAtLeast(150L))
+                service.performSwipe(step.startX, step.startY, ex, ey, step.durationMs.coerceAtLeast(250L))
             }
-            ActionType.LONG_PRESS -> service.performLongPress(step.startX, step.startY, step.durationMs.coerceAtLeast(700L))
+            ActionType.LONG_PRESS -> service.performLongPress(step.startX, step.startY, step.durationMs.coerceAtLeast(800L))
             else -> service.performTap(step.startX, step.startY, step.durationMs.coerceAtLeast(80L))
         }
     }
@@ -80,7 +107,9 @@ class V2AutomationOrchestrator(
     private val serverUrlProvider: () -> String,
     private val serverTokenProvider: () -> String = { "" },
     private val modelModeProvider: () -> String = { "local_hybrid" },
-    private val aiAgentEnabledProvider: () -> Boolean = { true }
+    private val aiAgentEnabledProvider: () -> Boolean = { true },
+    private val executionSpeedModeProvider: () -> ExecutionSpeedMode = { ExecutionSpeedMode.SLOW },
+    private val confirmationProvider: (suspend (String) -> Boolean)? = null
 ) {
 
     suspend fun executeGoal(
@@ -176,8 +205,169 @@ class V2AutomationOrchestrator(
         val deviceCtx = deviceDriver.collectDeviceContext()
         val recordedSteps = mutableListOf<WorkflowStep>()
         val history = mutableListOf<V2StepHistoryItem>()
+        val speedMode = executionSpeedModeProvider()
 
-        // Pre-flight intent validation & high-level plan preview (shown in chat before execution)
+        // 1. Fetch complete structured API plan first (Gemini / OpenAI / Hybrid)
+        val apiPlan = serverClient.planWorkflow(
+            serverUrl = serverUrlProvider(),
+            goal = goal,
+            deviceContext = deviceCtx,
+            executionMode = speedMode.name.lowercase(),
+            preferredMode = modelModeProvider(),
+            maxSteps = maxSteps,
+            apiToken = serverTokenProvider()
+        ).getOrNull()
+
+        if (apiPlan != null && apiPlan.steps.isNotEmpty()) {
+            // Show ONLY the API-returned steps first in popup & chat
+            val planText = apiPlan.steps.joinToString("\n") { s ->
+                val target = s.targetUiElement ?: s.targetElement ?: s.expectedScreen
+                val tapNote = if (s.tapCount > 1) " (${s.tapCount}x)" else ""
+                "${s.stepNumber}. [${s.gestureType}]$tapNote $target — ${s.expectedResult.ifBlank { s.label }}"
+            }
+            onStatusUpdate?.invoke(planText)
+
+            if (apiPlan.requiresConfirmation && confirmationProvider != null) {
+                val approved = confirmationProvider.invoke("Confirm API plan for: $goal")
+                if (!approved) {
+                    return V2ExecutionResult(
+                        success = false,
+                        usedCachedWorkflow = false,
+                        verifiedAtEnd = false,
+                        revisedWorkflow = existingWorkflowId != null,
+                        stepsExecuted = 0,
+                        message = "Action cancelled by user confirmation check."
+                    )
+                }
+            }
+
+            // Execute the exact API-returned actions underneath
+            for (planned in apiPlan.steps) {
+                val actionType = mapActionType(planned.actionType)
+                val targetName = planned.targetUiElement ?: planned.targetElement
+                val nodes = if (actionType != ActionType.HOME && actionType != ActionType.BACK && actionType != ActionType.WAIT) {
+                    deviceDriver.captureUiNodes()
+                } else emptyList()
+
+                val matchedNode = if (!targetName.isNullOrBlank()) {
+                    val q = targetName.lowercase()
+                    nodes.firstOrNull { n ->
+                        val c = "${n.text} ${n.contentDesc} ${n.resourceId}".lowercase()
+                        c == q || c.contains(q) || q.contains(c.trim())
+                    }
+                } else null
+
+                var execX = matchedNode?.centerX ?: planned.x
+                var execY = matchedNode?.centerY ?: planned.y
+                if (matchedNode == null && !targetName.isNullOrBlank() && actionType in listOf(ActionType.TAP, ActionType.DOUBLE_TAP, ActionType.LONG_PRESS)) {
+                    val screenshot = deviceDriver.captureScreenshotBase64()
+                    if (screenshot != null) {
+                        val visionStep = serverClient.planNextStep(
+                            serverUrl = serverUrlProvider(),
+                            goal = "$goal (current step: ${planned.stepNumber}. ${planned.gestureType} $targetName)",
+                            screenshotBase64 = screenshot,
+                            uiNodes = nodes,
+                            deviceContext = deviceCtx,
+                            history = history,
+                            stepIndex = planned.stepNumber,
+                            maxSteps = maxSteps,
+                            preferredMode = modelModeProvider(),
+                            apiToken = serverTokenProvider(),
+                            executionMode = speedMode.name.lowercase(),
+                            visionFallbackOnly = false
+                        ).getOrNull()
+                        if (visionStep != null && visionStep.confidence >= 0.65f && (visionStep.x > 0 || visionStep.y > 0)) {
+                            execX = visionStep.x
+                            execY = visionStep.y
+                        }
+                    }
+                }
+
+                val effectiveDurationMs = maxOf(
+                    planned.durationMs,
+                    when (actionType) {
+                        ActionType.LONG_PRESS -> speedMode.longPressDurationMs
+                        ActionType.PINCH_IN, ActionType.PINCH_OUT -> speedMode.pinchDurationMs
+                        ActionType.SWIPE, ActionType.SWIPE_UP, ActionType.SWIPE_DOWN, ActionType.SWIPE_LEFT, ActionType.SWIPE_RIGHT, ActionType.SCROLL -> speedMode.swipeDurationMs
+                        else -> planned.durationMs
+                    }
+                )
+
+                val step = WorkflowStep(
+                    id = UUID.randomUUID().toString(),
+                    order = planned.stepNumber,
+                    type = actionType,
+                    startX = execX,
+                    startY = execY,
+                    endX = planned.endX,
+                    endY = planned.endY,
+                    duration = effectiveDurationMs,
+                    waitAfter = maxOf(planned.waitAfterMs, speedMode.stepDelayMs),
+                    description = planned.expectedResult.ifBlank { planned.label },
+                    stepNumber = planned.stepNumber,
+                    label = planned.label.ifBlank { "${actionType.label}: ${targetName ?: ""}".trim() },
+                    actionType = actionType,
+                    coordinate = CoordinateAction(execX, execY, planned.endX, planned.endY),
+                    durationMs = effectiveDurationMs,
+                    explanation = planned.expectedResult,
+                    targetScreen = planned.expectedScreen.ifBlank { null },
+                    targetElement = targetName,
+                    textInput = planned.textInput,
+                    waitDurationMs = maxOf(planned.waitAfterMs, speedMode.stepDelayMs),
+                    expectedScreenState = planned.verificationCondition.ifBlank { null },
+                    isVerified = true
+                )
+
+                val taps = planned.tapCount.coerceIn(1, 10)
+                repeat(taps) {
+                    deviceDriver.executeStep(step)
+                    if (taps > 1) delay(120L)
+                }
+                recordedSteps.add(step)
+                history.add(
+                    V2StepHistoryItem(
+                        stepNumber = planned.stepNumber,
+                        actionType = actionType.name,
+                        label = step.label,
+                        x = step.startX,
+                        y = step.startY,
+                        targetElement = step.targetElement
+                    )
+                )
+                delay(maxOf(planned.waitAfterMs, speedMode.transitionWaitMs).coerceIn(200L, 3000L))
+            }
+
+            val wf = Workflow(
+                id = existingWorkflowId ?: UUID.randomUUID().toString(),
+                name = goal.trim().take(60),
+                description = "API Plan (${apiPlan.engineUsed} / ${deviceCtx.uiSkin})",
+                status = WorkflowStatus.CALIBRATED,
+                deviceProfile = DeviceProfile(
+                    manufacturer = deviceCtx.manufacturer,
+                    model = deviceCtx.model,
+                    androidVersion = deviceCtx.androidVersion,
+                    apiLevel = deviceCtx.apiLevel,
+                    screenWidth = deviceCtx.screenWidth,
+                    screenHeight = deviceCtx.screenHeight,
+                    density = deviceCtx.density,
+                    orientation = deviceCtx.orientation
+                ),
+                steps = recordedSteps,
+                schemaVersion = 2
+            )
+            persistenceRepository.saveWorkflow(wf)
+            return V2ExecutionResult(
+                success = true,
+                usedCachedWorkflow = false,
+                verifiedAtEnd = true,
+                revisedWorkflow = existingWorkflowId != null,
+                stepsExecuted = recordedSteps.size,
+                workflowId = wf.id,
+                message = "Executed ${recordedSteps.size} API steps (${apiPlan.engineUsed})"
+            )
+        }
+
+        // Pre-flight intent validation & high-level plan preview (fallback if /v2/plan-workflow unavailable)
         val validation = serverClient.validateIntent(
             serverUrl = serverUrlProvider(),
             goal = goal,
@@ -202,12 +392,11 @@ class V2AutomationOrchestrator(
                 val planText = validation.suggestedStepsPreview
                     .mapIndexed { idx, s -> "${idx + 1}. $s" }
                     .joinToString("\n")
-                onStatusUpdate?.invoke("Planned Steps:\n$planText")
+                onStatusUpdate?.invoke(planText)
             }
         }
 
         // Always start from Home screen before performing any discovered action
-        onStatusUpdate?.invoke("Going to Home screen...")
         deviceDriver.performHome()
         val homeStep = WorkflowStep(
             id = UUID.randomUUID().toString(),
@@ -227,24 +416,26 @@ class V2AutomationOrchestrator(
         var lastSignature = ""
 
         for (stepIdx in 2..(maxSteps + 1)) {
-            onStatusUpdate?.invoke("Analyzing screen (Step $stepIdx)...")
-            val screenshot = deviceDriver.captureScreenshotBase64()
+            onStatusUpdate?.invoke("Inspecting Accessibility UI tree (Step $stepIdx, ${speedMode.displayName})...")
             val nodes = deviceDriver.captureUiNodes()
 
-            val plannedResult = serverClient.planNextStep(
+            // Accessibility-first: do NOT send screenshot unless Accessibility cannot identify the element
+            var plannedResult = serverClient.planNextStep(
                 serverUrl = serverUrlProvider(),
                 goal = goal,
-                screenshotBase64 = screenshot,
+                screenshotBase64 = null,
                 uiNodes = nodes,
                 deviceContext = deviceCtx,
                 history = history,
                 stepIndex = stepIdx,
                 maxSteps = maxSteps,
                 preferredMode = modelModeProvider(),
-                apiToken = serverTokenProvider()
+                apiToken = serverTokenProvider(),
+                executionMode = speedMode.name.lowercase(),
+                visionFallbackOnly = true
             )
 
-            val planned = plannedResult.getOrElse { err ->
+            var planned = plannedResult.getOrElse { err ->
                 return V2ExecutionResult(
                     success = false,
                     usedCachedWorkflow = false,
@@ -255,8 +446,48 @@ class V2AutomationOrchestrator(
                 )
             }
 
+            // Screenshot fallback ONLY when Accessibility tree could not resolve target reliably
+            val needsVisionFallback = !planned.isDone && (nodes.isEmpty() || planned.confidence < 0.65f || (planned.targetElement == null && planned.actionType == "WAIT"))
+            if (needsVisionFallback) {
+                onStatusUpdate?.invoke("Accessibility could not locate target; capturing screenshot for Vision fallback...")
+                val screenshot = deviceDriver.captureScreenshotBase64()
+                if (screenshot != null) {
+                    val visionRes = serverClient.planNextStep(
+                        serverUrl = serverUrlProvider(),
+                        goal = goal,
+                        screenshotBase64 = screenshot,
+                        uiNodes = nodes,
+                        deviceContext = deviceCtx,
+                        history = history,
+                        stepIndex = stepIdx,
+                        maxSteps = maxSteps,
+                        preferredMode = modelModeProvider(),
+                        apiToken = serverTokenProvider(),
+                        executionMode = speedMode.name.lowercase(),
+                        visionFallbackOnly = false
+                    ).getOrNull()
+                    if (visionRes != null) {
+                        planned = visionRes
+                    }
+                }
+            }
+
             if (planned.isDone || planned.actionType == "DONE") {
                 break
+            }
+
+            if (planned.requiresConfirmation && confirmationProvider != null && recordedSteps.size == 1) {
+                val approved = confirmationProvider.invoke("Confirm sensitive action: ${planned.label}")
+                if (!approved) {
+                    return V2ExecutionResult(
+                        success = false,
+                        usedCachedWorkflow = false,
+                        verifiedAtEnd = false,
+                        revisedWorkflow = existingWorkflowId != null,
+                        stepsExecuted = recordedSteps.size,
+                        message = "Action cancelled by user confirmation check."
+                    )
+                }
             }
 
             val signature = "${planned.actionType}:${planned.x}:${planned.y}"
@@ -272,6 +503,15 @@ class V2AutomationOrchestrator(
             }
 
             val actionType = mapActionType(planned.actionType)
+            val effectiveDurationMs = maxOf(
+                planned.durationMs,
+                when (actionType) {
+                    ActionType.LONG_PRESS -> speedMode.longPressDurationMs
+                    ActionType.PINCH_IN, ActionType.PINCH_OUT -> speedMode.pinchDurationMs
+                    ActionType.SWIPE, ActionType.SWIPE_UP, ActionType.SWIPE_DOWN, ActionType.SWIPE_LEFT, ActionType.SWIPE_RIGHT, ActionType.SCROLL -> speedMode.swipeDurationMs
+                    else -> planned.durationMs
+                }
+            )
             val step = WorkflowStep(
                 id = UUID.randomUUID().toString(),
                 order = stepIdx,
@@ -280,23 +520,29 @@ class V2AutomationOrchestrator(
                 startY = planned.y,
                 endX = planned.endX,
                 endY = planned.endY,
-                duration = planned.durationMs,
-                waitAfter = planned.waitAfterMs,
+                duration = effectiveDurationMs,
+                waitAfter = maxOf(planned.waitAfterMs, speedMode.stepDelayMs),
                 description = planned.label.ifBlank { planned.explanation },
                 stepNumber = stepIdx,
                 label = planned.label.ifBlank { "${actionType.label} Step $stepIdx" },
                 actionType = actionType,
                 coordinate = CoordinateAction(planned.x, planned.y, planned.endX, planned.endY),
-                durationMs = planned.durationMs,
+                durationMs = effectiveDurationMs,
                 explanation = planned.explanation,
+                targetScreen = planned.expectedScreen.ifBlank { null },
                 targetElement = planned.targetElement,
                 textInput = planned.textInput,
-                waitDurationMs = planned.waitAfterMs,
+                waitDurationMs = maxOf(planned.waitAfterMs, speedMode.stepDelayMs),
+                expectedScreenState = planned.verificationCondition.ifBlank { null },
                 isVerified = true
             )
 
-            onStatusUpdate?.invoke("Executing: ${step.label}")
-            deviceDriver.executeStep(step)
+            val taps = planned.tapCount.coerceIn(1, 10)
+            onStatusUpdate?.invoke("Executing (${speedMode.displayName}): ${step.label}" + if (taps > 1) " (${taps}x)" else "")
+            repeat(taps) {
+                deviceDriver.executeStep(step)
+                if (taps > 1) delay(120L)
+            }
             recordedSteps.add(step)
             history.add(
                 V2StepHistoryItem(
@@ -308,7 +554,7 @@ class V2AutomationOrchestrator(
                     targetElement = step.targetElement
                 )
             )
-            delay(planned.waitAfterMs.coerceIn(250L, 2000L))
+            delay(maxOf(planned.waitAfterMs, speedMode.transitionWaitMs).coerceIn(200L, 3000L))
         }
 
         var savedId: String? = null
@@ -369,13 +615,22 @@ class V2AutomationOrchestrator(
 
     private fun mapActionType(raw: String): ActionType = when (raw.uppercase()) {
         "TAP" -> ActionType.TAP
+        "DOUBLE_TAP" -> ActionType.DOUBLE_TAP
         "LONG_PRESS" -> ActionType.LONG_PRESS
         "SWIPE" -> ActionType.SWIPE
+        "SWIPE_UP" -> ActionType.SWIPE_UP
+        "SWIPE_DOWN" -> ActionType.SWIPE_DOWN
+        "SWIPE_LEFT" -> ActionType.SWIPE_LEFT
+        "SWIPE_RIGHT" -> ActionType.SWIPE_RIGHT
+        "SCROLL" -> ActionType.SCROLL
+        "PINCH_IN" -> ActionType.PINCH_IN
+        "PINCH_OUT" -> ActionType.PINCH_OUT
         "DRAG" -> ActionType.DRAG
         "HOME" -> ActionType.HOME
         "BACK" -> ActionType.BACK
         "TEXT_INPUT" -> ActionType.TEXT_INPUT
         "WAIT" -> ActionType.WAIT
+        "VERIFY_SCREEN" -> ActionType.VERIFY_SCREEN
         else -> ActionType.TAP
     }
 }

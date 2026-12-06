@@ -46,23 +46,64 @@ class PlanStepRequest(BaseModel):
     step_index: int = 1
     max_steps: int = 12
     preferred_mode: Optional[str] = None
+    execution_mode: str = "slow"  # slow | normal | fast
+    vision_fallback_only: bool = True
+
+
+class GestureParameters(BaseModel):
+    direction: Optional[str] = None  # up, down, left, right, in, out
+    duration_ms: int = 300
+    start_x: int = 0
+    start_y: int = 0
+    end_x: Optional[int] = None
+    end_y: Optional[int] = None
+    target_area: Optional[str] = None
+    tap_count: int = 1
+    pinch_scale: Optional[float] = None
 
 
 class PlannedStepResponse(BaseModel):
-    action_type: str  # TAP, SWIPE, HOME, BACK, TEXT_INPUT, WAIT, DONE
+    step_number: int = 1
+    expected_screen: str = ""
+    target_ui_element: Optional[str] = None
+    action_type: str  # TAP, DOUBLE_TAP, LONG_PRESS, SWIPE_UP, SWIPE_DOWN, SWIPE_LEFT, SWIPE_RIGHT, SCROLL, PINCH_IN, PINCH_OUT, BACK, WAIT, VERIFY_SCREEN, HOME, TEXT_INPUT, DONE
+    gesture_type: str = "TAP"
+    gesture_parameters: GestureParameters = Field(default_factory=GestureParameters)
+    expected_result: str = ""
+    verification_condition: str = ""
     x: int = 0
     y: int = 0
     end_x: Optional[int] = None
     end_y: Optional[int] = None
     text_input: Optional[str] = None
-    duration_ms: int = 150
-    wait_after_ms: int = 600
+    duration_ms: int = 300
+    wait_after_ms: int = 1200
     label: str = ""
     explanation: str = ""
     target_element: Optional[str] = None
     confidence: float = 0.9
     is_done: bool = False
     is_error: bool = False
+    used_vision_fallback: bool = False
+    requires_confirmation: bool = False
+    engine_used: str = "local_hybrid"
+    latency_ms: int = 0
+
+
+class PlanWorkflowRequest(BaseModel):
+    goal: str
+    device_context: DeviceContext = Field(default_factory=DeviceContext)
+    execution_mode: str = "slow"  # slow | normal | fast
+    preferred_mode: Optional[str] = None
+    max_steps: int = 15
+
+
+class PlanWorkflowResponse(BaseModel):
+    goal: str
+    device: str
+    execution_mode: str = "slow"
+    requires_confirmation: bool = False
+    steps: List[PlannedStepResponse] = Field(default_factory=list)
     engine_used: str = "local_hybrid"
     latency_ms: int = 0
 

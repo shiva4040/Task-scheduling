@@ -57,7 +57,7 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
     override fun onCreate() {
         super.onCreate()
         overlayManager = AccessibilityOverlayManager(this)
-        persistenceRepository = com.taskscheduling.app.data.repository.WorkflowPersistenceRepository(this)
+        persistenceRepository = com.taskscheduling.app.data.repository.WorkflowPersistenceRepository.getInstance(this)
         taskPersistenceRepository = TaskPersistenceRepository(this, persistenceRepository)
         taskRepository = TaskRepositoryImpl(persistenceRepository, taskPersistenceRepository)
         notificationScheduler = TaskNotificationScheduler(this)
@@ -74,7 +74,8 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
             serverUrlProvider = { settingsRepo.getPreferences().v2ServerUrl },
             serverTokenProvider = { settingsRepo.getPreferences().v2ServerToken },
             modelModeProvider = { settingsRepo.getPreferences().v2ModelMode },
-            aiAgentEnabledProvider = { settingsRepo.getPreferences().v2AiAgentEnabled }
+            aiAgentEnabledProvider = { settingsRepo.getPreferences().v2AiAgentEnabled },
+            executionSpeedModeProvider = { settingsRepo.getPreferences().executionSpeedMode }
         )
         com.taskscheduling.app.v2.WorkflowRefreshScheduler.schedule24HourRefresh(this)
 
@@ -281,6 +282,106 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
 
     suspend fun performLongPress(x: Int, y: Int, durationMs: Long = 900L): Boolean {
         return performTap(x, y, durationMs)
+    }
+
+    suspend fun performDoubleTap(x: Int, y: Int, gapMs: Long = 80L): Boolean {
+        val first = performTap(x, y, 60L)
+        if (!first) return false
+        kotlinx.coroutines.delay(gapMs)
+        return performTap(x, y, 60L)
+    }
+
+    suspend fun performPinch(centerX: Int, centerY: Int, pinchIn: Boolean, durationMs: Long = 700L): Boolean {
+        val offsetOuter = 260f
+        val offsetInner = 60f
+        val startOffset = if (pinchIn) offsetOuter else offsetInner
+        val endOffset = if (pinchIn) offsetInner else offsetOuter
+
+        val path1 = Path().apply {
+            moveTo(centerX - startOffset, centerY.toFloat())
+            lineTo(centerX - endOffset, centerY.toFloat())
+        }
+        val path2 = Path().apply {
+            moveTo(centerX + startOffset, centerY.toFloat())
+            lineTo(centerX + endOffset, centerY.toFloat())
+        }
+        val stroke1 = GestureDescription.StrokeDescription(path1, 0L, durationMs.coerceAtLeast(150L))
+        val stroke2 = GestureDescription.StrokeDescription(path2, 0L, durationMs.coerceAtLeast(150L))
+        val gesture = GestureDescription.Builder().addStroke(stroke1).addStroke(stroke2).build()
+        return dispatchGestureSuspend(gesture)
+    }
+
+    /**
+     * Primary Accessibility-based element detection & native action execution.
+     * Matches nodes by text, contentDescription, or viewIdResourceName and triggers
+     * native AccessibilityNodeInfo actions before falling back to coordinate gestures.
+     */
+    fun performAccessibilityNodeAction(
+        targetElement: String?,
+        actionType: com.taskscheduling.app.domain.model.ActionType,
+        textInput: String? = null
+    ): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val query = targetElement?.trim()?.lowercase().orEmpty()
+        if (query.isBlank() && actionType != com.taskscheduling.app.domain.model.ActionType.SCROLL) {
+            return false
+        }
+
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var matchedNode: AccessibilityNodeInfo? = null
+
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            val resId = node.viewIdResourceName?.trim()?.lowercase().orEmpty()
+
+            if (query.isNotBlank() && (text == query || desc == query || text.contains(query) || desc.contains(query) || resId.endsWith(query))) {
+                matchedNode = node
+                break
+            }
+            if (actionType == com.taskscheduling.app.domain.model.ActionType.SCROLL && node.isScrollable) {
+                matchedNode = node
+                break
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+
+        val target = matchedNode ?: return false
+        return when (actionType) {
+            com.taskscheduling.app.domain.model.ActionType.LONG_PRESS -> {
+                var cur: AccessibilityNodeInfo? = target
+                while (cur != null && !cur.isLongClickable) cur = cur.parent
+                (cur ?: target).performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+            }
+            com.taskscheduling.app.domain.model.ActionType.SCROLL,
+            com.taskscheduling.app.domain.model.ActionType.SWIPE_UP -> {
+                var cur: AccessibilityNodeInfo? = target
+                while (cur != null && !cur.isScrollable) cur = cur.parent
+                (cur ?: target).performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            }
+            com.taskscheduling.app.domain.model.ActionType.SWIPE_DOWN -> {
+                var cur: AccessibilityNodeInfo? = target
+                while (cur != null && !cur.isScrollable) cur = cur.parent
+                (cur ?: target).performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            }
+            com.taskscheduling.app.domain.model.ActionType.TEXT_INPUT -> {
+                val args = android.os.Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, textInput.orEmpty())
+                }
+                target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            }
+            com.taskscheduling.app.domain.model.ActionType.TAP -> {
+                var cur: AccessibilityNodeInfo? = target
+                while (cur != null && !cur.isClickable) cur = cur.parent
+                (cur ?: target).performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+            else -> false
+        }
     }
 
     fun performBack(): Boolean {

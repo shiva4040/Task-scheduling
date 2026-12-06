@@ -63,7 +63,7 @@ object WorkflowValidator {
         }
 
         when (step.actionType) {
-            ActionType.TAP, ActionType.LONG_PRESS, ActionType.DOUBLE_TAP -> {
+            ActionType.TAP, ActionType.LONG_PRESS, ActionType.DOUBLE_TAP, ActionType.PINCH_IN, ActionType.PINCH_OUT -> {
                 val x = step.coordinate?.x ?: step.startX
                 val y = step.coordinate?.y ?: step.startY
                 if (x < 0 || y < 0) {
@@ -85,7 +85,7 @@ object WorkflowValidator {
                     }
                 }
             }
-            ActionType.SWIPE, ActionType.DRAG -> {
+            ActionType.SWIPE, ActionType.SWIPE_UP, ActionType.SWIPE_DOWN, ActionType.SWIPE_LEFT, ActionType.SWIPE_RIGHT, ActionType.SCROLL, ActionType.DRAG -> {
                 val sx = step.coordinate?.x ?: step.startX
                 val sy = step.coordinate?.y ?: step.startY
                 val ex = step.coordinate?.endX ?: step.endX
@@ -141,7 +141,7 @@ object WorkflowValidator {
                     )
                 }
             }
-            ActionType.BACK, ActionType.HOME, ActionType.RECENTS, ActionType.CUSTOM_GESTURE -> {
+            ActionType.BACK, ActionType.HOME, ActionType.RECENTS, ActionType.VERIFY_SCREEN, ActionType.CUSTOM_GESTURE -> {
                 // System actions do not require coordinate targets
             }
         }

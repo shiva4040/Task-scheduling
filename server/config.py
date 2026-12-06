@@ -40,7 +40,7 @@ class ServerConfig(BaseModel):
 
     # Online Vision & STT API keys (optional; used when online mode is active)
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
-    gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
     openai_vision_model: str = os.getenv("OPENAI_VISION_MODEL", "gpt-4o-mini")
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")

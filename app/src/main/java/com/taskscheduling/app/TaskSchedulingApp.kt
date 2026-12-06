@@ -30,7 +30,7 @@ fun TaskSchedulingApp(
 ) {
     // Top-Level Repositories & Engine instances
     val context = androidx.compose.ui.platform.LocalContext.current
-    val persistenceRepository = remember { com.taskscheduling.app.data.repository.WorkflowPersistenceRepository(context) }
+    val persistenceRepository = remember { com.taskscheduling.app.data.repository.WorkflowPersistenceRepository.getInstance(context) }
     val taskPersistenceRepository = remember { TaskPersistenceRepository(context, persistenceRepository) }
     val taskRepository = remember { TaskRepositoryImpl(persistenceRepository, taskPersistenceRepository) }
     val settingsRepository = remember { SettingsRepositoryImpl(context) }

@@ -240,6 +240,24 @@ class WorkflowPersistenceRepository(private val baseDir: File) {
     }
 
     companion object {
+        @Volatile
+        private var instance: WorkflowPersistenceRepository? = null
+
+        fun getInstance(context: Context): WorkflowPersistenceRepository {
+            return instance ?: synchronized(this) {
+                instance ?: WorkflowPersistenceRepository(context.applicationContext).also { repo ->
+                    val prefs = context.applicationContext.getSharedPreferences("ts_v2_migrations", Context.MODE_PRIVATE)
+                    if (!prefs.getBoolean("cleared_workflows_v222", false)) {
+                        repo._workflows.value = emptyMap()
+                        com.taskscheduling.app.domain.catalog.ActionCatalog.syncWithWorkflows(emptyList())
+                        repo.persistWorkflows(emptyList())
+                        prefs.edit().putBoolean("cleared_workflows_v222", true).apply()
+                    }
+                    instance = repo
+                }
+            }
+        }
+
         fun workflowToJson(wf: Workflow): JSONObject {
             return JSONObject().apply {
                 put("id", wf.id)

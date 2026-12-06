@@ -59,8 +59,8 @@ data class V2PlannedStep(
     val endX: Int? = null,
     val endY: Int? = null,
     val textInput: String? = null,
-    val durationMs: Long = 150L,
-    val waitAfterMs: Long = 600L,
+    val durationMs: Long = 300L,
+    val waitAfterMs: Long = 1500L,
     val label: String = "",
     val explanation: String = "",
     val targetElement: String? = null,
@@ -68,7 +68,16 @@ data class V2PlannedStep(
     val isDone: Boolean = false,
     val isError: Boolean = false,
     val engineUsed: String = "local_hybrid",
-    val latencyMs: Int = 0
+    val latencyMs: Int = 0,
+    val stepNumber: Int = 1,
+    val expectedScreen: String = "",
+    val targetUiElement: String? = targetElement,
+    val gestureType: String = actionType,
+    val expectedResult: String = "",
+    val verificationCondition: String = "",
+    val tapCount: Int = 1,
+    val usedVisionFallback: Boolean = false,
+    val requiresConfirmation: Boolean = false
 )
 
 data class V2VerifyResult(
@@ -92,6 +101,15 @@ data class V2ValidateIntentResult(
     val understoodIntent: String,
     val clarificationNeeded: String?,
     val suggestedStepsPreview: List<String>
+)
+
+data class V2PlanWorkflowResult(
+    val goal: String,
+    val device: String,
+    val executionMode: String,
+    val requiresConfirmation: Boolean,
+    val steps: List<V2PlannedStep>,
+    val engineUsed: String
 )
 
 /**
@@ -164,6 +182,74 @@ class V2ServerClient(
         }
     }
 
+    suspend fun planWorkflow(
+        serverUrl: String,
+        goal: String,
+        deviceContext: DeviceContextInfo,
+        executionMode: String = "slow",
+        preferredMode: String? = null,
+        maxSteps: Int = 15,
+        apiToken: String = ""
+    ): Result<V2PlanWorkflowResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject().apply {
+                put("goal", goal)
+                put("device_context", deviceContext.toJson())
+                put("execution_mode", executionMode)
+                put("max_steps", maxSteps)
+                if (preferredMode != null) put("preferred_mode", preferredMode)
+            }
+            val resp = postJson("${serverUrl.trimEnd('/')}/v2/plan-workflow", payload, apiToken)
+            val arr = resp.optJSONArray("steps") ?: JSONArray()
+            val steps = mutableListOf<V2PlannedStep>()
+            for (i in 0 until arr.length()) {
+                val s = arr.optJSONObject(i) ?: continue
+                steps.add(parsePlannedStep(s, i + 1))
+            }
+            V2PlanWorkflowResult(
+                goal = resp.optString("goal", goal),
+                device = resp.optString("device", ""),
+                executionMode = resp.optString("execution_mode", executionMode),
+                requiresConfirmation = resp.optBoolean("requires_confirmation", false),
+                steps = steps,
+                engineUsed = resp.optString("engine_used", "local_hybrid")
+            )
+        }
+    }
+
+    private fun parsePlannedStep(resp: JSONObject, defaultStepNumber: Int = 1): V2PlannedStep {
+        val gp = resp.optJSONObject("gesture_parameters")
+        val targetEl = if (resp.isNull("target_element")) null else resp.optString("target_element")
+        val targetUi = if (resp.isNull("target_ui_element")) targetEl else resp.optString("target_ui_element")
+        return V2PlannedStep(
+            actionType = resp.optString("action_type", "WAIT"),
+            x = resp.optInt("x", 0),
+            y = resp.optInt("y", 0),
+            endX = if (resp.isNull("end_x")) null else resp.optInt("end_x"),
+            endY = if (resp.isNull("end_y")) null else resp.optInt("end_y"),
+            textInput = if (resp.isNull("text_input")) null else resp.optString("text_input"),
+            durationMs = resp.optLong("duration_ms", 300L),
+            waitAfterMs = resp.optLong("wait_after_ms", 1500L),
+            label = resp.optString("label", ""),
+            explanation = resp.optString("explanation", ""),
+            targetElement = targetEl,
+            confidence = resp.optDouble("confidence", 0.9).toFloat(),
+            isDone = resp.optBoolean("is_done", false),
+            isError = resp.optBoolean("is_error", false),
+            engineUsed = resp.optString("engine_used", "local_hybrid"),
+            latencyMs = resp.optInt("latency_ms", 0),
+            stepNumber = resp.optInt("step_number", defaultStepNumber),
+            expectedScreen = resp.optString("expected_screen", ""),
+            targetUiElement = targetUi,
+            gestureType = resp.optString("gesture_type", resp.optString("action_type", "WAIT")),
+            expectedResult = resp.optString("expected_result", ""),
+            verificationCondition = resp.optString("verification_condition", ""),
+            tapCount = gp?.optInt("tap_count", 1) ?: 1,
+            usedVisionFallback = resp.optBoolean("used_vision_fallback", false),
+            requiresConfirmation = resp.optBoolean("requires_confirmation", false)
+        )
+    }
+
     suspend fun planNextStep(
         serverUrl: String,
         goal: String,
@@ -174,7 +260,9 @@ class V2ServerClient(
         stepIndex: Int,
         maxSteps: Int = 12,
         preferredMode: String? = null,
-        apiToken: String = ""
+        apiToken: String = "",
+        executionMode: String = "slow",
+        visionFallbackOnly: Boolean = true
     ): Result<V2PlannedStep> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = JSONObject().apply {
@@ -185,9 +273,14 @@ class V2ServerClient(
                 put("history", JSONArray().apply { history.forEach { put(it.toJson()) } })
                 put("step_index", stepIndex)
                 put("max_steps", maxSteps)
+                put("execution_mode", executionMode)
+                put("vision_fallback_only", visionFallbackOnly)
                 if (preferredMode != null) put("preferred_mode", preferredMode)
             }
             val resp = postJson("${serverUrl.trimEnd('/')}/v2/plan-step", payload, apiToken)
+            val gp = resp.optJSONObject("gesture_parameters")
+            val targetEl = if (resp.isNull("target_element")) null else resp.optString("target_element")
+            val targetUi = if (resp.isNull("target_ui_element")) targetEl else resp.optString("target_ui_element")
             V2PlannedStep(
                 actionType = resp.optString("action_type", "WAIT"),
                 x = resp.optInt("x", 0),
@@ -195,16 +288,25 @@ class V2ServerClient(
                 endX = if (resp.isNull("end_x")) null else resp.optInt("end_x"),
                 endY = if (resp.isNull("end_y")) null else resp.optInt("end_y"),
                 textInput = if (resp.isNull("text_input")) null else resp.optString("text_input"),
-                durationMs = resp.optLong("duration_ms", 150L),
-                waitAfterMs = resp.optLong("wait_after_ms", 600L),
+                durationMs = resp.optLong("duration_ms", 300L),
+                waitAfterMs = resp.optLong("wait_after_ms", 1500L),
                 label = resp.optString("label", ""),
                 explanation = resp.optString("explanation", ""),
-                targetElement = if (resp.isNull("target_element")) null else resp.optString("target_element"),
+                targetElement = targetEl,
                 confidence = resp.optDouble("confidence", 0.9).toFloat(),
                 isDone = resp.optBoolean("is_done", false),
                 isError = resp.optBoolean("is_error", false),
                 engineUsed = resp.optString("engine_used", "local_hybrid"),
-                latencyMs = resp.optInt("latency_ms", 0)
+                latencyMs = resp.optInt("latency_ms", 0),
+                stepNumber = resp.optInt("step_number", stepIndex),
+                expectedScreen = resp.optString("expected_screen", ""),
+                targetUiElement = targetUi,
+                gestureType = resp.optString("gesture_type", resp.optString("action_type", "WAIT")),
+                expectedResult = resp.optString("expected_result", ""),
+                verificationCondition = resp.optString("verification_condition", ""),
+                tapCount = gp?.optInt("tap_count", 1) ?: 1,
+                usedVisionFallback = resp.optBoolean("used_vision_fallback", false),
+                requiresConfirmation = resp.optBoolean("requires_confirmation", false)
             )
         }
     }

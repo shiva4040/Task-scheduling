@@ -281,8 +281,39 @@ fun SettingsScreen(
         }
 
         // 1c. In-App Update Checker & Installer Card
-        var updateStatus by remember { mutableStateOf("Current: v2.1") }
-        var latestApkUrl by remember { mutableStateOf("https://github.com/shiva4040/Task-scheduling/releases/latest/download/app-debug.apk") }
+        var updateStatus by remember { mutableStateOf("Current: v2.2.2") }
+        var latestApkUrl by remember { mutableStateOf("https://github.com/shiva4040/Task-scheduling/releases/latest/download/TaskScheduling.apk") }
+        var downloadProgress by remember { mutableStateOf<Float?>(null) }
+        var downloadedApkFile by remember { mutableStateOf<java.io.File?>(null) }
+
+        fun installDownloadedApk(apkFile: java.io.File) {
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                    !context.packageManager.canRequestPackageInstalls()
+                ) {
+                    updateStatus = "Allow 'Install unknown apps' for Task Scheduling, then tap Install Update again."
+                    val permIntent = Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${context.packageName}")
+                    ).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK }
+                    context.startActivity(permIntent)
+                    return
+                }
+                val apkUri = androidx.core.content.FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    apkFile
+                )
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(installIntent)
+            } catch (e: Exception) {
+                updateStatus = "Install failed: ${e.message}"
+            }
+        }
+
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
@@ -293,6 +324,13 @@ fun SettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(text = updateStatus, color = colors.textSecondary, fontSize = 12.sp)
+                if (downloadProgress != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { downloadProgress ?: 0f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -304,8 +342,8 @@ fun SettingsScreen(
                             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                 try {
                                     val conn = (java.net.URL("https://api.github.com/repos/shiva4040/Task-scheduling/releases/latest").openConnection() as java.net.HttpURLConnection).apply {
-                                        connectTimeout = 4000
-                                        readTimeout = 4000
+                                        connectTimeout = 5000
+                                        readTimeout = 5000
                                     }
                                     val body = conn.inputStream.bufferedReader().readText()
                                     conn.disconnect()
@@ -328,17 +366,58 @@ fun SettingsScreen(
                             }
                         }
                     )
-                    Glass3DButton(
-                        text = "Download APK",
-                        onClick = {
-                            try {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(latestApkUrl)).apply {
-                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    if (downloadedApkFile?.exists() == true && downloadProgress == null) {
+                        Glass3DButton(
+                            text = "Install Update",
+                            onClick = { downloadedApkFile?.let { installDownloadedApk(it) } }
+                        )
+                    } else {
+                        Glass3DButton(
+                            text = if (downloadProgress != null) "Downloading..." else "Download & Update",
+                            onClick = {
+                                if (downloadProgress != null) return@Glass3DButton
+                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    try {
+                                        downloadProgress = 0.01f
+                                        updateStatus = "Downloading TaskScheduling.apk inside app..."
+                                        val updatesDir = java.io.File(context.cacheDir, "updates").apply { mkdirs() }
+                                        val outFile = java.io.File(updatesDir, "TaskScheduling.apk")
+                                        val conn = (java.net.URL(latestApkUrl).openConnection() as java.net.HttpURLConnection).apply {
+                                            instanceFollowRedirects = true
+                                            connectTimeout = 8000
+                                            readTimeout = 20000
+                                        }
+                                        val total = conn.contentLengthLong.coerceAtLeast(1L)
+                                        conn.inputStream.use { input ->
+                                            outFile.outputStream().use { output ->
+                                                val buf = ByteArray(16 * 1024)
+                                                var readSum = 0L
+                                                while (true) {
+                                                    val n = input.read(buf)
+                                                    if (n <= 0) break
+                                                    output.write(buf, 0, n)
+                                                    readSum += n
+                                                    val pct = (readSum.toFloat() / total.toFloat()).coerceIn(0.01f, 0.99f)
+                                                    downloadProgress = pct
+                                                    updateStatus = "Downloading: ${(pct * 100).toInt()}%"
+                                                }
+                                            }
+                                        }
+                                        conn.disconnect()
+                                        downloadedApkFile = outFile
+                                        downloadProgress = null
+                                        updateStatus = "Download complete! Tap Install Update."
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                            installDownloadedApk(outFile)
+                                        }
+                                    } catch (e: Exception) {
+                                        downloadProgress = null
+                                        updateStatus = "Download failed: ${e.message ?: "Network error"}"
+                                    }
                                 }
-                                context.startActivity(intent)
-                            } catch (_: Exception) {}
-                        }
-                    )
+                            }
+                        )
+                    }
                 }
             }
         }

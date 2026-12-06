@@ -278,10 +278,35 @@ class AndroidAccessibilityAutomationEngine(
         return when (effectiveType) {
             ActionType.TAP -> executeTap(x, y, dur)
             ActionType.LONG_PRESS -> executeLongPress(x, y, dur)
-            ActionType.SWIPE -> executeSwipe(x, y, endX, endY, dur)
+            ActionType.SWIPE,
+            ActionType.SWIPE_UP,
+            ActionType.SWIPE_DOWN,
+            ActionType.SWIPE_LEFT,
+            ActionType.SWIPE_RIGHT,
+            ActionType.SCROLL -> executeSwipe(x, y, endX, endY, dur)
+            ActionType.PINCH_IN -> {
+                val service = getService()
+                val ok = service?.performPinch(x, y, pinchIn = true, durationMs = dur.coerceAtLeast(400L)) ?: false
+                StepExecutionResult(
+                    status = if (ok) StepExecutionStatus.SUCCESS else StepExecutionStatus.FAILED,
+                    stepOrder = step.order,
+                    actionType = ActionType.PINCH_IN,
+                    message = if (ok) "Pinch in dispatched" else "Pinch in failed"
+                )
+            }
+            ActionType.PINCH_OUT -> {
+                val service = getService()
+                val ok = service?.performPinch(x, y, pinchIn = false, durationMs = dur.coerceAtLeast(400L)) ?: false
+                StepExecutionResult(
+                    status = if (ok) StepExecutionStatus.SUCCESS else StepExecutionStatus.FAILED,
+                    stepOrder = step.order,
+                    actionType = ActionType.PINCH_OUT,
+                    message = if (ok) "Pinch out dispatched" else "Pinch out failed"
+                )
+            }
             ActionType.DRAG -> executeDrag(x, y, endX, endY, dur)
             ActionType.TEXT_INPUT -> executeTextInput(step.textInput ?: "", x, y)
-            ActionType.WAIT -> executeWait(if (dur > 0) dur else step.waitAfter.coerceAtLeast(500L))
+            ActionType.WAIT, ActionType.VERIFY_SCREEN -> executeWait(if (dur > 0) dur else step.waitAfter.coerceAtLeast(500L))
             ActionType.BACK -> executeBack()
             ActionType.HOME -> executeHome()
             ActionType.RECENTS -> executeRecents()

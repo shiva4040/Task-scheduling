@@ -4,6 +4,7 @@ import com.taskscheduling.app.data.repository.WorkflowPersistenceRepository
 import com.taskscheduling.app.domain.model.ActionType
 import com.taskscheduling.app.domain.model.CoordinateAction
 import com.taskscheduling.app.domain.model.DeviceProfile
+import com.taskscheduling.app.domain.model.ExecutionSpeedMode
 import com.taskscheduling.app.domain.model.Workflow
 import com.taskscheduling.app.domain.model.WorkflowStatus
 import com.taskscheduling.app.domain.model.WorkflowStep
@@ -156,7 +157,9 @@ class V2OrchestratorTest {
         val repo = createTempRepo()
         var planCalls = 0
         val (server, _) = startStubHttpServer { path ->
-            if (path.contains("validate-intent")) {
+            if (path.contains("plan-workflow")) {
+                "{}"
+            } else if (path.contains("validate-intent")) {
                 JSONObject().apply {
                     put("valid", true)
                     put("can_handle", true)
@@ -226,12 +229,16 @@ class V2OrchestratorTest {
         var verifyCalls = 0
         var planCalls = 0
         val (server, _) = startStubHttpServer { path ->
-            if (path.contains("validate-intent")) {
+            if (path.contains("plan-workflow")) {
+                "{}"
+            } else if (path.contains("validate-intent")) {
                 JSONObject().apply {
                     put("valid", true)
                     put("can_handle", true)
                     put("understood_intent", "Change my wallpaper")
                 }.toString()
+            } else if (path.contains("plan-workflow")) {
+                "{}"
             } else if (path.contains("verify-action")) {
                 verifyCalls++
                 JSONObject().apply {
@@ -279,5 +286,141 @@ class V2OrchestratorTest {
         } finally {
             server.close()
         }
+    }
+
+    @Test
+    fun `accessibility-first avoids unnecessary screenshots and uses vision fallback only when needed`() = runBlocking {
+        val repo = createTempRepo()
+        var screenshotCaptures = 0
+        var planCalls = 0
+
+        val driver = object : V2DeviceDriver {
+            val executedSteps = mutableListOf<WorkflowStep>()
+            override suspend fun captureScreenshotBase64(): String {
+                screenshotCaptures++
+                return "ZmFrZQ=="
+            }
+            override fun captureUiNodes(): List<V2UiNode> =
+                if (planCalls == 0) listOf(V2UiNode(text = "About tablet", clickable = true, centerX = 240, centerY = 800))
+                else emptyList()
+            override fun collectDeviceContext(): DeviceContextInfo = DeviceContextInfo("Samsung", "Galaxy Tab A9", "OneUI", "14", 34, 800, 1340, 1.5f, "PORTRAIT")
+            override suspend fun executeStep(step: WorkflowStep): Boolean {
+                executedSteps.add(step)
+                return true
+            }
+            override suspend fun performHome(): Boolean = true
+            override suspend fun performBack(): Boolean = true
+        }
+
+        val (server, _) = startStubHttpServer { path ->
+            when {
+                path.endsWith("/validate-intent") -> JSONObject().apply {
+                    put("valid", true)
+                    put("can_handle", true)
+                    put("understood_intent", "Enable Developer Options")
+                }.toString()
+                path.endsWith("/plan-step") -> {
+                    planCalls++
+                    when (planCalls) {
+                        1 -> JSONObject().apply {
+                            put("action_type", "TAP")
+                            put("x", 240)
+                            put("y", 800)
+                            put("target_element", "About tablet")
+                            put("confidence", 0.92)
+                            put("is_done", false)
+                        }.toString()
+                        2 -> JSONObject().apply {
+                            put("action_type", "WAIT")
+                            put("confidence", 0.40)
+                            put("is_done", false)
+                        }.toString()
+                        3 -> JSONObject().apply {
+                            put("action_type", "TAP")
+                            put("x", 300)
+                            put("y", 500)
+                            put("target_element", "Build number")
+                            put("gesture_parameters", JSONObject().apply { put("tap_count", 7) })
+                            put("confidence", 0.88)
+                            put("is_done", false)
+                        }.toString()
+                        else -> JSONObject().apply {
+                            put("action_type", "DONE")
+                            put("is_done", true)
+                        }.toString()
+                    }
+                }
+                else -> "{}"
+            }
+        }
+
+        try {
+            val orchestrator = V2AutomationOrchestrator(
+                persistenceRepository = repo,
+                serverClient = V2ServerClient(),
+                deviceDriver = driver,
+                serverUrlProvider = { "http://127.0.0.1:${server.localPort}" },
+                executionSpeedModeProvider = { ExecutionSpeedMode.FAST }
+            )
+            val result = orchestrator.executeGoal("Enable Developer Options")
+            assertTrue(result.success)
+            // Only step 3 (low-confidence / empty nodes) should trigger screenshot capture!
+            assertEquals(1, screenshotCaptures)
+            // Build number should have been tapped 7 times + 1 initial TAP = 8 executions
+            assertEquals(8, driver.executedSteps.size)
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `default execution speed mode is SLOW with smooth gesture timing`() {
+        assertEquals(ExecutionSpeedMode.SLOW, com.taskscheduling.app.domain.model.BotPreferences().executionSpeedMode)
+        assertTrue(ExecutionSpeedMode.SLOW.stepDelayMs >= 1500L)
+        assertTrue(ExecutionSpeedMode.SLOW.swipeDurationMs >= 700L)
+        assertTrue(ExecutionSpeedMode.FAST.stepDelayMs < ExecutionSpeedMode.NORMAL.stepDelayMs)
+        assertTrue(ExecutionSpeedMode.NORMAL.stepDelayMs < ExecutionSpeedMode.SLOW.stepDelayMs)
+    }
+
+    @Test
+    fun `delete prefix command removes specific stored workflow`() = runBlocking {
+        val repo = createTempRepo()
+        repo.saveWorkflow(
+            Workflow(
+                id = "wf-del-1",
+                name = "Change My Wallpaper",
+                status = WorkflowStatus.CALIBRATED,
+                steps = listOf(WorkflowStep(id = "s1", order = 1, type = ActionType.HOME, label = "Home"))
+            )
+        )
+        repo.saveWorkflow(
+            Workflow(
+                id = "wf-keep-2",
+                name = "Turn on Multi Window setting",
+                status = WorkflowStatus.CALIBRATED,
+                steps = listOf(WorkflowStep(id = "s2", order = 1, type = ActionType.HOME, label = "Home"))
+            )
+        )
+
+        val controller = com.taskscheduling.app.assistant.OfflineAssistantController(
+            commandResolver = com.taskscheduling.app.assistant.LocalCommandResolver(),
+            workflowResolver = com.taskscheduling.app.assistant.LocalWorkflowResolver(repo),
+            automationEngine = com.taskscheduling.app.automation.mock.MockAutomationEngine(),
+            actionExecutor = object : com.taskscheduling.app.assistant.AssistantActionExecutor {
+                override suspend fun executeAction(
+                    intent: com.taskscheduling.app.assistant.CommandIntent,
+                    currentProfile: DeviceProfile
+                ) = com.taskscheduling.app.assistant.ActionResult.Success()
+            },
+            persistenceRepository = repo,
+            deviceProfileProvider = { DeviceProfile("Samsung", "Galaxy Tab A9", "14", 34, 800, 1340) },
+            coroutineScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        )
+
+        controller.processCommand("delete Change My Wallpaper")
+        kotlinx.coroutines.delay(200L)
+
+        assertEquals(null, repo.getWorkflow("wf-del-1"))
+        assertTrue(repo.getWorkflow("wf-keep-2") != null)
     }
 }

@@ -553,6 +553,10 @@ class OfflineAssistantController(
         setUiState(AssistantUiState.CommandRecognized(trimmed))
         setUiState(AssistantUiState.Processing())
 
+        if (tryHandleDeleteWorkflowCommand(trimmed, rawVoskJson, normalized)) {
+            return
+        }
+
         val resolution = commandProcessor.process(trimmed)
 
         try {
@@ -757,11 +761,10 @@ class OfflineAssistantController(
         executor: suspend (String, (String) -> Unit) -> com.taskscheduling.app.v2.V2ExecutionResult
     ) {
         coroutineScope.launch {
-            setUiState(AssistantUiState.Processing("Starting v2.1 AI: $goal"))
-            addChatMessage(isUser = false, text = "Starting: \"$goal\"")
+            setUiState(AssistantUiState.Processing("Planning: $goal"))
             val result = try {
                 executor(goal) { stepMsg ->
-                    addChatMessage(isUser = false, text = "• $stepMsg")
+                    addChatMessage(isUser = false, text = stepMsg)
                     setUiState(AssistantUiState.Processing(stepMsg))
                 }
             } catch (e: Exception) {
@@ -786,6 +789,52 @@ class OfflineAssistantController(
                 setUiState(AssistantUiState.Error(result.message))
             }
         }
+    }
+
+    private fun tryHandleDeleteWorkflowCommand(
+        trimmed: String,
+        rawVoskJson: String?,
+        normalized: String
+    ): Boolean {
+        val lower = trimmed.lowercase().trim()
+        val match = Regex("^(?:delete|remove|clear)\\s+(?:the\\s+)?(workflow\\s+|steps\\s+(?:for\\s+)?|saved\\s+)?(.+)$")
+            .find(lower) ?: return false
+        val explicitWorkflowKeyword = match.groupValues[1].isNotBlank()
+        val rawTarget = match.groupValues[2].trim()
+        if (rawTarget.isBlank() || rawTarget.startsWith("task ") || rawTarget == "task" || rawTarget == "tasks") {
+            return false
+        }
+        val repo = persistenceRepository ?: return false
+        val allWorkflows = repo.getAllWorkflows()
+
+        if (rawTarget in setOf("all", "all workflows", "workflows", "saved steps", "all steps", "cache")) {
+            coroutineScope.launch {
+                allWorkflows.forEach { repo.deleteWorkflow(it.id) }
+            }
+            updateDebugInfo(rawVoskJson ?: "", trimmed, normalized, "DELETE_ALL_WORKFLOWS", "IMMEDIATE")
+            setUiState(AssistantUiState.TaskActionCompleted("Deleted ${allWorkflows.size} saved workflow(s)."))
+            return true
+        }
+
+        val normTarget = rawTarget.replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+        val matched = allWorkflows.filter { wf ->
+            val wfNorm = wf.name.lowercase().replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
+            wfNorm == normTarget || wfNorm.contains(normTarget) || normTarget.contains(wfNorm)
+        }
+        if (matched.isEmpty()) {
+            if (!explicitWorkflowKeyword) return false
+            updateDebugInfo(rawVoskJson ?: "", trimmed, normalized, "DELETE_WORKFLOW_NOT_FOUND", "NONE")
+            setUiState(AssistantUiState.Error("No saved workflow found for \"$rawTarget\"."))
+            return true
+        }
+
+        coroutineScope.launch {
+            matched.forEach { repo.deleteWorkflow(it.id) }
+        }
+        val names = matched.joinToString(", ") { it.name }
+        updateDebugInfo(rawVoskJson ?: "", trimmed, normalized, "DELETE_WORKFLOW: $names", "IMMEDIATE")
+        setUiState(AssistantUiState.TaskActionCompleted("Deleted saved workflow: \"$names\"."))
+        return true
     }
 
     private fun handleTaskAction(

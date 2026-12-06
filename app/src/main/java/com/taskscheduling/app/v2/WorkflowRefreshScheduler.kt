@@ -70,7 +70,7 @@ class WorkflowRefreshReceiver : BroadcastReceiver() {
                 val settings = BotSettingsRepository.getInstance(context).getPreferences()
                 if (!settings.v2AiAgentEnabled) return@launch
 
-                val repo = WorkflowPersistenceRepository(context)
+                val repo = WorkflowPersistenceRepository.getInstance(context)
                 val v2Workflows = repo.getAllWorkflows().filter { it.schemaVersion >= 2 && it.steps.isNotEmpty() }
                 if (v2Workflows.isEmpty()) return@launch
 

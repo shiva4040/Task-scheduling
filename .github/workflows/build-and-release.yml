@@ -38,14 +38,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: task-scheduling-v2-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/debug/TaskScheduling.apk
 
       - name: Publish Latest Release APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.1.${{ github.run_number }}
-          name: Task Scheduling v2.1.${{ github.run_number }}
-          files: app/build/outputs/apk/debug/app-debug.apk
+          tag_name: v2.2.2
+          name: Task Scheduling v2.2.2
+          files: app/build/outputs/apk/debug/TaskScheduling.apk
           prerelease: false
           make_latest: true
         env:

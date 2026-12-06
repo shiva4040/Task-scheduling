@@ -11,6 +11,13 @@ enum class ActionType(val label: String) {
     TAP("Tap"),
     LONG_PRESS("Long Press"),
     SWIPE("Swipe"),
+    SWIPE_UP("Swipe Up"),
+    SWIPE_DOWN("Swipe Down"),
+    SWIPE_LEFT("Swipe Left"),
+    SWIPE_RIGHT("Swipe Right"),
+    SCROLL("Scroll"),
+    PINCH_IN("Pinch In"),
+    PINCH_OUT("Pinch Out"),
     WAIT("Wait"),
     BACK("Back"),
     DOUBLE_TAP("Double Tap"),
@@ -18,7 +25,25 @@ enum class ActionType(val label: String) {
     HOME("Home"),
     RECENTS("Recents"),
     TEXT_INPUT("Text Input"),
+    VERIFY_SCREEN("Verify Screen"),
     CUSTOM_GESTURE("Custom Gesture")
+}
+
+/**
+ * Execution speed modes controlling gesture smoothness and inter-step delays.
+ * SLOW is the default to guarantee observable, safe screen transitions.
+ */
+enum class ExecutionSpeedMode(
+    val displayName: String,
+    val stepDelayMs: Long,
+    val transitionWaitMs: Long,
+    val swipeDurationMs: Long,
+    val longPressDurationMs: Long,
+    val pinchDurationMs: Long
+) {
+    SLOW("Slow (Default)", 1500L, 1200L, 700L, 1100L, 750L),
+    NORMAL("Normal", 800L, 650L, 380L, 800L, 420L),
+    FAST("Fast", 350L, 300L, 200L, 600L, 250L)
 }
 
 data class CoordinateAction(
@@ -118,6 +143,13 @@ data class WorkflowStep(
             ActionType.LONG_PRESS,
             ActionType.DOUBLE_TAP,
             ActionType.SWIPE,
+            ActionType.SWIPE_UP,
+            ActionType.SWIPE_DOWN,
+            ActionType.SWIPE_LEFT,
+            ActionType.SWIPE_RIGHT,
+            ActionType.SCROLL,
+            ActionType.PINCH_IN,
+            ActionType.PINCH_OUT,
             ActionType.DRAG
         )
 

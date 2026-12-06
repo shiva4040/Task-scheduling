@@ -36,7 +36,7 @@ object CoordinateValidator {
      */
     fun validateStep(step: WorkflowStep, screenWidth: Int, screenHeight: Int): ValidationResult {
         when (step.type) {
-            ActionType.TAP, ActionType.DOUBLE_TAP, ActionType.LONG_PRESS -> {
+            ActionType.TAP, ActionType.DOUBLE_TAP, ActionType.LONG_PRESS, ActionType.PINCH_IN, ActionType.PINCH_OUT -> {
                 val pointCheck = validateCoordinate(step.startX, step.startY, screenWidth, screenHeight)
                 if (!pointCheck.isValid) return pointCheck
 
@@ -44,7 +44,7 @@ object CoordinateValidator {
                     return ValidationResult.Invalid("Step ${step.order}: duration must be greater than 0 ms (was ${step.duration} ms).")
                 }
             }
-            ActionType.SWIPE, ActionType.DRAG -> {
+            ActionType.SWIPE, ActionType.SWIPE_UP, ActionType.SWIPE_DOWN, ActionType.SWIPE_LEFT, ActionType.SWIPE_RIGHT, ActionType.SCROLL, ActionType.DRAG -> {
                 val startCheck = validateCoordinate(step.startX, step.startY, screenWidth, screenHeight)
                 if (!startCheck.isValid) return startCheck
 
@@ -70,7 +70,7 @@ object CoordinateValidator {
                     return ValidationResult.Invalid("Step ${step.order}: wait duration must be greater than 0 ms (was ${step.duration} ms).")
                 }
             }
-            ActionType.BACK, ActionType.HOME, ActionType.RECENTS -> {
+            ActionType.BACK, ActionType.HOME, ActionType.RECENTS, ActionType.VERIFY_SCREEN -> {
                 // System actions don't require coordinates
             }
             ActionType.CUSTOM_GESTURE -> {
