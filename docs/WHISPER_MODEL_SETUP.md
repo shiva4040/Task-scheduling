@@ -1,6 +1,6 @@
 # Whisper Small Q5_1 Bundled Model Setup & Deployment Guide
 
-This guide describes how the offline quantized OpenAI Whisper `small-q5_1` multilingual model is bundled inside the application and automatically deployed on Android devices (e.g., Samsung Galaxy Tab A9, SM-X115).
+This guide describes how the offline quantized OpenAI Whisper `small-q5_1` multilingual model is bundled inside the application and automatically deployed across all Android devices (phones and tablets running Android 8.0+).
 
 ---
 

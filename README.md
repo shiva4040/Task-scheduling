@@ -37,7 +37,7 @@
 
 | Requirement | Specification |
 | :--- | :--- |
-| **Operating System** | Android 8.0 (API Level 26) or higher |
+| **Operating System** | Android 8.0 (API Level 26) or higher (works on all Android phones & tablets across all brands) |
 | **Target SDK** | Android 15 (API Level 35) |
 | **CPU Architecture** | `arm64-v8a` (required for native Whisper and Sherpa-ONNX inference) |
 | **Hardware Permissions** | Microphone (Audio Record), System Alert Window (Overlay), Accessibility Service |
