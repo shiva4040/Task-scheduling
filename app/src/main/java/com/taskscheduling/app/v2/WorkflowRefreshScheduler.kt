@@ -107,6 +107,9 @@ class WorkflowRefreshReceiver : BroadcastReceiver() {
                         connectTimeout = 4000
                         readTimeout = 10000
                         setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                        if (settings.v2ServerToken.isNotBlank()) {
+                            setRequestProperty("X-TS-Token", settings.v2ServerToken.trim())
+                        }
                     }
                     conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
                     val code = conn.responseCode

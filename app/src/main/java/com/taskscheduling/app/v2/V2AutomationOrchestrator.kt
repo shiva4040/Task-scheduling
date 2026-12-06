@@ -78,6 +78,7 @@ class V2AutomationOrchestrator(
     private val serverClient: V2ServerClient,
     private val deviceDriver: V2DeviceDriver,
     private val serverUrlProvider: () -> String,
+    private val serverTokenProvider: () -> String = { "" },
     private val modelModeProvider: () -> String = { "local_hybrid" },
     private val aiAgentEnabledProvider: () -> Boolean = { true }
 ) {
@@ -117,7 +118,8 @@ class V2AutomationOrchestrator(
                     screenshotBase64 = finalScreenshot,
                     uiNodes = finalNodes,
                     deviceContext = deviceCtx,
-                    preferredMode = modelModeProvider()
+                    preferredMode = modelModeProvider(),
+                    apiToken = serverTokenProvider()
                 ).getOrNull()
 
                 if (verifyResult != null && !verifyResult.verified && verifyResult.shouldRevise) {
@@ -189,7 +191,8 @@ class V2AutomationOrchestrator(
                 history = history,
                 stepIndex = stepIdx,
                 maxSteps = maxSteps,
-                preferredMode = modelModeProvider()
+                preferredMode = modelModeProvider(),
+                apiToken = serverTokenProvider()
             )
 
             val planned = plannedResult.getOrElse { err ->

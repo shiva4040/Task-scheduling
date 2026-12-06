@@ -72,6 +72,7 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
             serverClient = com.taskscheduling.app.v2.V2ServerClient(),
             deviceDriver = com.taskscheduling.app.v2.AccessibilityV2DeviceDriver(this),
             serverUrlProvider = { settingsRepo.getPreferences().v2ServerUrl },
+            serverTokenProvider = { settingsRepo.getPreferences().v2ServerToken },
             modelModeProvider = { settingsRepo.getPreferences().v2ModelMode },
             aiAgentEnabledProvider = { settingsRepo.getPreferences().v2AiAgentEnabled }
         )

@@ -1,8 +1,24 @@
 """Configuration for Task Scheduling v2 Laptop/Remote AI Server."""
 
 import os
+import secrets
 from enum import Enum
+from pathlib import Path
 from pydantic import BaseModel
+
+
+def _load_or_create_token() -> str:
+    env_tok = os.getenv("TS_API_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    token_file = Path(__file__).resolve().parent / ".server_token"
+    if token_file.exists():
+        saved = token_file.read_text(encoding="utf-8").strip()
+        if saved:
+            return saved
+    generated = secrets.token_urlsafe(24)
+    token_file.write_text(generated, encoding="utf-8")
+    return generated
 
 
 class ModelMode(str, Enum):
@@ -29,6 +45,7 @@ class ServerConfig(BaseModel):
     openai_vision_model: str = os.getenv("OPENAI_VISION_MODEL", "gpt-4o-mini")
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
     online_stt_provider: str = os.getenv("TS_ONLINE_STT_PROVIDER", "groq")  # "groq" | "openai" | "gemini"
+    api_token: str = _load_or_create_token()
 
 
 config = ServerConfig()

@@ -58,6 +58,7 @@ class BotSettingsRepository(context: Context) {
             putString(KEY_LANGUAGE_MODE, preferences.languageMode.name)
             putBoolean(KEY_PERSISTENT_FLOATING, preferences.persistentFloatingMode)
             putString(KEY_V2_SERVER_URL, preferences.v2ServerUrl)
+            putString(KEY_V2_SERVER_TOKEN, preferences.v2ServerToken)
             putBoolean(KEY_V2_HYBRID_STT, preferences.v2HybridSttEnabled)
             putBoolean(KEY_V2_AI_AGENT, preferences.v2AiAgentEnabled)
             putString(KEY_V2_MODEL_MODE, preferences.v2ModelMode)
@@ -139,6 +140,7 @@ class BotSettingsRepository(context: Context) {
             languageMode = lang,
             persistentFloatingMode = prefs.getBoolean(KEY_PERSISTENT_FLOATING, true),
             v2ServerUrl = prefs.getString(KEY_V2_SERVER_URL, "http://192.168.1.100:8000") ?: "http://192.168.1.100:8000",
+            v2ServerToken = prefs.getString(KEY_V2_SERVER_TOKEN, "") ?: "",
             v2HybridSttEnabled = prefs.getBoolean(KEY_V2_HYBRID_STT, true),
             v2AiAgentEnabled = prefs.getBoolean(KEY_V2_AI_AGENT, true),
             v2ModelMode = prefs.getString(KEY_V2_MODEL_MODE, "local_hybrid") ?: "local_hybrid"
@@ -168,6 +170,7 @@ class BotSettingsRepository(context: Context) {
         private const val KEY_LANGUAGE_MODE = "language_mode"
         private const val KEY_PERSISTENT_FLOATING = "persistent_floating_mode"
         private const val KEY_V2_SERVER_URL = "v2_server_url"
+        private const val KEY_V2_SERVER_TOKEN = "v2_server_token"
         private const val KEY_V2_HYBRID_STT = "v2_hybrid_stt"
         private const val KEY_V2_AI_AGENT = "v2_ai_agent"
         private const val KEY_V2_MODEL_MODE = "v2_model_mode"

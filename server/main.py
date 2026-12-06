@@ -10,9 +10,15 @@ Provides:
   - POST /v2/config/mode
 """
 
+import hashlib
+import hmac
+import json
+import socket
+import threading
 import time
 import httpx
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from contextlib import asynccontextmanager
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
 
@@ -28,13 +34,65 @@ from models import (
 )
 from ui_analyzer import plan_next_step, refresh_cached_workflow, verify_action_outcome
 
-app = FastAPI(title="Task Scheduling v2 AI Server", version="2.0.0")
+_discovery_stop = threading.Event()
+
+
+def _server_fingerprint() -> str:
+    return hashlib.sha256(config.api_token.encode("utf-8")).hexdigest()[:12]
+
+
+def _verify_token(x_ts_token: str = Header(default="")) -> None:
+    if not x_ts_token or not hmac.compare_digest(x_ts_token, config.api_token):
+        raise HTTPException(status_code=401, detail="Invalid or missing X-TS-Token")
+
+
+def _udp_discovery_loop(http_port: int, discovery_port: int = 8001):
+    """Responds to Android LAN UDP broadcast discovery packets with a server fingerprint."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind(("0.0.0.0", discovery_port))
+        sock.settimeout(1.0)
+        while not _discovery_stop.is_set():
+            try:
+                data, addr = sock.recvfrom(1024)
+                if b"TASK_SCHEDULING_V2_DISCOVER" in data:
+                    reply = json.dumps({
+                        "service": "task_scheduling_v2",
+                        "port": http_port,
+                        "version": "2.0.0",
+                        "server_id": _server_fingerprint(),
+                        "model_mode": config.model_mode.value,
+                    }).encode("utf-8")
+                    sock.sendto(reply, addr)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+    except OSError:
+        pass
+    finally:
+        sock.close()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    _discovery_stop.clear()
+    print(f"\n[Task Scheduling v2] Pairing Token (X-TS-Token): {config.api_token}")
+    print(f"[Task Scheduling v2] Server Fingerprint: {_server_fingerprint()}\n")
+    t = threading.Thread(target=_udp_discovery_loop, args=(config.port,), daemon=True)
+    t.start()
+    yield
+    _discovery_stop.set()
+
+
+app = FastAPI(title="Task Scheduling v2 AI Server", version="2.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=["http://localhost", "http://127.0.0.1"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "X-TS-Token"],
 )
 
 
@@ -52,7 +110,7 @@ async def health():
     }
 
 
-@app.post("/v2/config/mode")
+@app.post("/v2/config/mode", dependencies=[Depends(_verify_token)])
 async def set_mode(mode: str = Form(...)):
     try:
         config.model_mode = ModelMode(mode)
@@ -61,22 +119,22 @@ async def set_mode(mode: str = Form(...)):
     return {"status": "ok", "model_mode": config.model_mode.value}
 
 
-@app.post("/v2/plan-step", response_model=PlannedStepResponse)
+@app.post("/v2/plan-step", response_model=PlannedStepResponse, dependencies=[Depends(_verify_token)])
 async def api_plan_step(req: PlanStepRequest):
     return await plan_next_step(req)
 
 
-@app.post("/v2/verify-action", response_model=VerifyActionResponse)
+@app.post("/v2/verify-action", response_model=VerifyActionResponse, dependencies=[Depends(_verify_token)])
 async def api_verify_action(req: VerifyActionRequest):
     return await verify_action_outcome(req)
 
 
-@app.post("/v2/refresh-workflow", response_model=RefreshWorkflowResponse)
+@app.post("/v2/refresh-workflow", response_model=RefreshWorkflowResponse, dependencies=[Depends(_verify_token)])
 async def api_refresh_workflow(req: RefreshWorkflowRequest):
     return await refresh_cached_workflow(req)
 
 
-@app.post("/v2/stt", response_model=SttResponse)
+@app.post("/v2/stt", response_model=SttResponse, dependencies=[Depends(_verify_token)])
 async def api_stt(
     audio: UploadFile = File(...),
     language: str = Form("en"),

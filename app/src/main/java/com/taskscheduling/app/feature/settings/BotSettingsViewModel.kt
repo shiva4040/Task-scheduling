@@ -13,6 +13,7 @@ import com.taskscheduling.app.domain.model.ExpandedWindowSize
 import com.taskscheduling.app.domain.model.WindowTheme
 import com.taskscheduling.app.feature.diagnostics.VoiceBotDiagnosticTracker
 import com.taskscheduling.app.v2.V2ServerClient
+import com.taskscheduling.app.v2.V2ServerDiscovery
 import com.taskscheduling.app.voice.LanguageMode
 import com.taskscheduling.app.voice.WhisperCppSpeechRecognitionEngine
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -130,6 +131,10 @@ class BotSettingsViewModel(
         updatePreferences(preferences.value.copy(v2ServerUrl = url.trim()))
     }
 
+    fun setV2ServerToken(token: String) {
+        updatePreferences(preferences.value.copy(v2ServerToken = token.trim()))
+    }
+
     fun setV2HybridSttEnabled(enabled: Boolean) {
         updatePreferences(preferences.value.copy(v2HybridSttEnabled = enabled))
     }
@@ -140,6 +145,22 @@ class BotSettingsViewModel(
 
     fun setV2ModelMode(mode: String) {
         updatePreferences(preferences.value.copy(v2ModelMode = mode))
+    }
+
+    fun autoDiscoverV2Server() {
+        viewModelScope.launch {
+            _v2ServerStatus.value = "Searching LAN..."
+            val result = V2ServerDiscovery.discoverServerUrl(expectedToken = preferences.value.v2ServerToken)
+            result.fold(
+                onSuccess = { foundUrl ->
+                    updatePreferences(preferences.value.copy(v2ServerUrl = foundUrl))
+                    _v2ServerStatus.value = "Found & Verified: $foundUrl"
+                },
+                onFailure = { err ->
+                    _v2ServerStatus.value = "Discovery failed: ${err.message ?: "No server found"}"
+                }
+            )
+        }
     }
 
     fun testV2ServerConnection() {

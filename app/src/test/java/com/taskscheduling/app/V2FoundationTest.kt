@@ -2,6 +2,7 @@ package com.taskscheduling.app
 
 import com.taskscheduling.app.domain.model.DeviceProfile
 import com.taskscheduling.app.v2.DeviceContextProvider
+import com.taskscheduling.app.v2.V2ServerDiscovery
 import com.taskscheduling.app.v2.V2StepHistoryItem
 import com.taskscheduling.app.v2.V2UiNode
 import com.taskscheduling.app.voice.HybridSpeechRecognitionEngine
@@ -104,5 +105,16 @@ class V2FoundationTest {
         assertEquals("change my wallpaper", text)
         assertEquals(HybridSpeechRecognitionEngine.ActivePath.OFFLINE_WHISPER, path)
         assertTrue(!hybrid.shouldUseOnline())
+    }
+
+    @Test
+    fun `V2ServerDiscovery computeFingerprint produces deterministic 12-char SHA256 prefix`() {
+        val fp1 = V2ServerDiscovery.computeFingerprint("my-secret-token")
+        val fp2 = V2ServerDiscovery.computeFingerprint("my-secret-token")
+        val fpOther = V2ServerDiscovery.computeFingerprint("different-token")
+
+        assertEquals(12, fp1.length)
+        assertEquals(fp1, fp2)
+        assertTrue(fp1 != fpOther)
     }
 }

@@ -5,9 +5,11 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from config import config  # noqa: E402
 from main import app  # noqa: E402
 
 client = TestClient(app)
+AUTH_HEADERS = {"X-TS-Token": config.api_token}
 
 
 def test_health():
@@ -42,7 +44,7 @@ def test_plan_step_matches_settings_node():
             }
         ],
     }
-    resp = client.post("/v2/plan-step", json=payload)
+    resp = client.post("/v2/plan-step", json=payload, headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert data["action_type"] == "TAP"
@@ -61,7 +63,7 @@ def test_verify_action_detects_error_screen():
             {"text": "Unfortunately, Settings has stopped", "clickable": False, "center_x": 540, "center_y": 1000}
         ],
     }
-    resp = client.post("/v2/verify-action", json=payload)
+    resp = client.post("/v2/verify-action", json=payload, headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert data["verified"] is False
@@ -91,9 +93,17 @@ def test_refresh_workflow_updates_shifted_coordinates():
             }
         ],
     }
-    resp = client.post("/v2/refresh-workflow", json=payload)
+    resp = client.post("/v2/refresh-workflow", json=payload, headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert data["needs_update"] is True
     assert data["updated_steps"][0]["x"] == 220
     assert data["updated_steps"][0]["y"] == 560
+
+
+def test_unauthorized_request_rejected():
+    resp = client.post("/v2/plan-step", json={"goal": "Change my wallpaper"})
+    assert resp.status_code == 401
+
+    resp_bad = client.post("/v2/plan-step", json={"goal": "Change my wallpaper"}, headers={"X-TS-Token": "wrong-token"})
+    assert resp_bad.status_code == 401

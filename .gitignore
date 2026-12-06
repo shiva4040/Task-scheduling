@@ -24,3 +24,6 @@ dev-assets/whisper/
 /jni/
 /scratch/
 /temp_2023_06_26/
+server/.server_token
+**/__pycache__/
+.pytest_cache/

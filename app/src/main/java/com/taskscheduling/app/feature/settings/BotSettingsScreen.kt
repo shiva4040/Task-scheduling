@@ -459,16 +459,30 @@ fun BotSettingsScreen(
             // Section 4b: Version 2.0 AI Server & Hybrid STT
             val v2Status by viewModel.v2ServerStatus.collectAsState()
             var serverUrlInput by remember(prefs.v2ServerUrl) { mutableStateOf(prefs.v2ServerUrl) }
+            var serverTokenInput by remember(prefs.v2ServerToken) { mutableStateOf(prefs.v2ServerToken) }
             GlassCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     GlassSectionHeader(
                         title = "Version 2.0 AI Server & Hybrid STT",
-                        subtitle = "Laptop/Remote UI vision server, instant step replay & 24h refresh"
+                        subtitle = "Authenticated LAN auto-discovery, instant step replay & 24h refresh"
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
+
+                    OutlinedTextField(
+                        value = serverTokenInput,
+                        onValueChange = {
+                            serverTokenInput = it
+                            viewModel.setV2ServerToken(it)
+                        },
+                        label = { Text("Server Pairing Token (X-TS-Token)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     OutlinedTextField(
                         value = serverUrlInput,
@@ -476,23 +490,28 @@ fun BotSettingsScreen(
                             serverUrlInput = it
                             viewModel.setV2ServerUrl(it)
                         },
-                        label = { Text("Laptop / Server URL") },
+                        label = { Text("Laptop / Server URL (auto-filled)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
 
                     Spacer(modifier = Modifier.height(8.dp))
 
+                    Text(
+                        text = "Status: $v2Status",
+                        color = colors.textSecondary,
+                        fontSize = 11.5.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "Status: $v2Status",
-                            color = colors.textSecondary,
-                            fontSize = 11.5.sp,
-                            modifier = Modifier.weight(1f)
+                        Glass3DButton(
+                            text = "Auto-Find Server",
+                            onClick = { viewModel.autoDiscoverV2Server() }
                         )
                         Glass3DButton(
                             text = "Test Server",

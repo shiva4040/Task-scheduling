@@ -125,7 +125,8 @@ class V2ServerClient(
         history: List<V2StepHistoryItem>,
         stepIndex: Int,
         maxSteps: Int = 12,
-        preferredMode: String? = null
+        preferredMode: String? = null,
+        apiToken: String = ""
     ): Result<V2PlannedStep> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = JSONObject().apply {
@@ -138,7 +139,7 @@ class V2ServerClient(
                 put("max_steps", maxSteps)
                 if (preferredMode != null) put("preferred_mode", preferredMode)
             }
-            val resp = postJson("${serverUrl.trimEnd('/')}/v2/plan-step", payload)
+            val resp = postJson("${serverUrl.trimEnd('/')}/v2/plan-step", payload, apiToken)
             V2PlannedStep(
                 actionType = resp.optString("action_type", "WAIT"),
                 x = resp.optInt("x", 0),
@@ -167,7 +168,8 @@ class V2ServerClient(
         screenshotBase64: String?,
         uiNodes: List<V2UiNode>,
         deviceContext: DeviceContextInfo,
-        preferredMode: String? = null
+        preferredMode: String? = null,
+        apiToken: String = ""
     ): Result<V2VerifyResult> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = JSONObject().apply {
@@ -178,7 +180,7 @@ class V2ServerClient(
                 put("device_context", deviceContext.toJson())
                 if (preferredMode != null) put("preferred_mode", preferredMode)
             }
-            val resp = postJson("${serverUrl.trimEnd('/')}/v2/verify-action", payload)
+            val resp = postJson("${serverUrl.trimEnd('/')}/v2/verify-action", payload, apiToken)
             V2VerifyResult(
                 verified = resp.optBoolean("verified", true),
                 confidence = resp.optDouble("confidence", 0.85).toFloat(),
@@ -193,7 +195,8 @@ class V2ServerClient(
     suspend fun transcribeAudioOnline(
         serverUrl: String,
         wavBytes: ByteArray,
-        language: String = "en"
+        language: String = "en",
+        apiToken: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val boundary = "----TSBoundary${UUID.randomUUID()}"
@@ -204,6 +207,7 @@ class V2ServerClient(
                 connectTimeout = connectTimeoutMs
                 readTimeout = 10000
                 setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                if (apiToken.isNotBlank()) setRequestProperty("X-TS-Token", apiToken.trim())
             }
 
             DataOutputStream(BufferedOutputStream(conn.outputStream)).use { out ->
@@ -228,13 +232,14 @@ class V2ServerClient(
         }
     }
 
-    private fun postJson(endpoint: String, payload: JSONObject): JSONObject {
+    private fun postJson(endpoint: String, payload: JSONObject, apiToken: String = ""): JSONObject {
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            if (apiToken.isNotBlank()) setRequestProperty("X-TS-Token", apiToken.trim())
         }
         conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
         val code = conn.responseCode
