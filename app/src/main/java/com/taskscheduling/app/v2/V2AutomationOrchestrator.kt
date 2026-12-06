@@ -194,6 +194,9 @@ class V2AutomationOrchestrator(
         history.add(V2StepHistoryItem(1, ActionType.HOME.name, homeStep.label, 0, 0, null))
         delay(350L)
 
+        var repeatCount = 0
+        var lastSignature = ""
+
         for (stepIdx in 2..(maxSteps + 1)) {
             onStatusUpdate?.invoke("Analyzing screen (Step $stepIdx)...")
             val screenshot = deviceDriver.captureScreenshotBase64()
@@ -225,6 +228,18 @@ class V2AutomationOrchestrator(
 
             if (planned.isDone || planned.actionType == "DONE") {
                 break
+            }
+
+            val signature = "${planned.actionType}:${planned.x}:${planned.y}"
+            if (signature == lastSignature) {
+                repeatCount++
+                if (repeatCount >= 2) {
+                    onStatusUpdate?.invoke("Detected repeated step; stopping loop safely.")
+                    break
+                }
+            } else {
+                repeatCount = 0
+                lastSignature = signature
             }
 
             val actionType = mapActionType(planned.actionType)

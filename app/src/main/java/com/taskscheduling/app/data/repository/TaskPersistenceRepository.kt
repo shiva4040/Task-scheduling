@@ -45,13 +45,9 @@ class TaskPersistenceRepository(
 
     private fun loadAllTasks() {
         if (!tasksFile.exists()) {
-            // First time initialization with mock tasks
-            val initial = MockDataProvider.tasks.map { task ->
-                val persistedWf = workflowPersistence?.getWorkflow(task.workflow.id)
-                if (persistedWf != null) task.copy(workflow = persistedWf) else task
-            }
-            _tasks.value = initial
-            persistTasks(initial)
+            // Start clean without pre-seeded mock workflows/tasks
+            _tasks.value = emptyList()
+            persistTasks(emptyList())
             return
         }
 

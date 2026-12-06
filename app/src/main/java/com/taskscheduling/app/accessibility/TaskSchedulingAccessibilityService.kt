@@ -292,6 +292,28 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Launches any installed launcher app whose label matches [query].
+     */
+    fun launchInstalledAppByName(query: String): Boolean {
+        val clean = query.trim().lowercase()
+        if (clean.isBlank()) return false
+        val pm = packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val apps = pm.queryIntentActivities(mainIntent, 0)
+        val match = apps.firstOrNull {
+            val label = it.loadLabel(pm)?.toString()?.trim()?.lowercase().orEmpty()
+            label == clean || label.contains(clean) || clean.contains(label)
+        } ?: return false
+        val launchIntent = pm.getLaunchIntentForPackage(match.activityInfo.packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } ?: return false
+        startActivity(launchIntent)
+        return true
+    }
+
+    /**
      * Captures the current screen as a compressed JPEG base64 string (Android 11+ / API 30+).
      */
     suspend fun takeScreenshotBase64(maxWidth: Int = 720, quality: Int = 75): String? {

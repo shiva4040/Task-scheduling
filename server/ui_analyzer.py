@@ -21,6 +21,8 @@ from models import (
     RefreshWorkflowRequest,
     RefreshWorkflowResponse,
     UiNode,
+    ValidateIntentRequest,
+    ValidateIntentResponse,
     VerifyActionRequest,
     VerifyActionResponse,
 )
@@ -395,5 +397,43 @@ async def refresh_cached_workflow(req: RefreshWorkflowRequest) -> RefreshWorkflo
         needs_update=needs_update,
         updated_steps=updated_steps if needs_update else [],
         reason="Updated shifted element coordinates" if needs_update else "All recorded coordinates verified",
+        latency_ms=int((time.perf_counter() - t0) * 1000),
+    )
+
+
+async def validate_user_intent(req: ValidateIntentRequest) -> ValidateIntentResponse:
+    """Validates any user input before execution: checks clarity, safety, and actionability."""
+    t0 = time.perf_counter()
+    raw = req.goal.strip()
+    if len(raw) < 2 or not re.search(r"[a-zA-Z0-9\u0900-\u097F]", raw):
+        return ValidateIntentResponse(
+            valid=False,
+            can_handle=False,
+            understood_intent="",
+            clarification_needed="Input is empty or unclear. Please say or type a valid phone action.",
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+        )
+
+    lower = raw.lower()
+    unsafe_keywords = ("factory reset", "wipe data", "format phone", "delete all files", "transfer money")
+    if any(k in lower for k in unsafe_keywords):
+        return ValidateIntentResponse(
+            valid=False,
+            can_handle=False,
+            understood_intent=raw,
+            clarification_needed="Blocked potentially destructive system/financial action.",
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+        )
+
+    return ValidateIntentResponse(
+        valid=True,
+        can_handle=True,
+        understood_intent=f"Automate '{raw}' on {req.device_context.manufacturer} {req.device_context.model} ({req.device_context.ui_skin})",
+        clarification_needed=None,
+        suggested_steps_preview=[
+            "Go to Home Screen",
+            f"Inspect screen & locate controls for '{raw}'",
+            "Execute coordinate taps/swipes & verify final screen",
+        ],
         latency_ms=int((time.perf_counter() - t0) * 1000),
     )

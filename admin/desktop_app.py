@@ -1,54 +1,98 @@
-"""Task Scheduling v2.1 — Native Windows Desktop Admin Monitor GUI.
+"""Task Scheduling v2.1 — Native Windows Desktop Admin Control Center.
 
 Full native Windows desktop application built with Tkinter + Pillow:
-  - Sidebar navigation: Live Monitor | Step Trace | Device & Model | Settings
+  - Sidebar navigation: Live Monitor | Server & Model Terminal | Step Trace | Device & Model | Settings
+  - Built-in FastAPI Server Launcher (Start/Stop python main.py with live streaming terminal logs)
   - Live Phone Screenshot Canvas with (x, y) tap circles & swipe arrows
   - Real-time step-by-step AI reasoning, latency, and coordinate table
-  - Model mode switcher & pairing token configuration
+  - Persistent settings saved in %APPDATA%/TaskSchedulingAdmin/config.json
 """
 
 import base64
 import io
 import json
+import os
+import subprocess
 import threading
 import tkinter as tk
-from tkinter import ttk, messagebox
-import urllib.request
 from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+import urllib.request
 from PIL import Image, ImageTk
+
+
+CONFIG_DIR = Path(os.getenv("APPDATA", Path.home())) / "TaskSchedulingAdmin"
+CONFIG_FILE = CONFIG_DIR / "config.json"
 
 
 class AdminDesktopApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("Task Scheduling v2.1 — Admin Control Center")
-        self.root.geometry("1220x780")
+        self.root.geometry("1240x790")
         self.root.minsize(980, 640)
         self.root.configure(bg="#0f1117")
 
-        self.server_url = tk.StringVar(value="http://127.0.0.1:8000")
-        self.api_token = tk.StringVar(value=self._load_local_token())
+        saved = self._load_config()
+        self.server_url = tk.StringVar(value=saved.get("server_url", "http://127.0.0.1:8000"))
+        self.server_script = tk.StringVar(value=saved.get("server_script", self._detect_server_script()))
+        self.api_token = tk.StringVar(value=saved.get("api_token", "") or self._load_local_token())
         self.status_text = tk.StringVar(value="Connecting to server...")
         self.model_mode_var = tk.StringVar(value="local_hybrid")
         self.device_summary_var = tk.StringVar(value="No device registered yet.")
 
         self._photo_ref = None
-        self._latest_state = {}
+        self._server_proc = None
         self._active_tab = "monitor"
 
         self._setup_styles()
         self._build_menu()
         self._build_layout()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._poll_loop()
 
-    def _load_local_token(self) -> str:
+    def _load_config(self) -> dict:
+        try:
+            if CONFIG_FILE.exists():
+                return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        return {}
+
+    def _save_config(self):
+        try:
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            CONFIG_FILE.write_text(
+                json.dumps(
+                    {
+                        "server_url": self.server_url.get().strip(),
+                        "server_script": self.server_script.get().strip(),
+                        "api_token": self.api_token.get().strip(),
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def _detect_server_script(self) -> str:
         candidates = [
-            Path(__file__).resolve().parent.parent / "server" / ".server_token",
-            Path.cwd() / "server" / ".server_token",
+            Path(__file__).resolve().parent.parent / "server" / "main.py",
+            Path.cwd() / "server" / "main.py",
+            Path(r"D:\Shiva\code\Task scheduling\server\main.py"),
         ]
         for p in candidates:
             if p.exists():
-                return p.read_text(encoding="utf-8").strip()
+                return str(p)
+        return ""
+
+    def _load_local_token(self) -> str:
+        script = self.server_script.get().strip() if hasattr(self, "server_script") else self._detect_server_script()
+        if script:
+            tok = Path(script).parent / ".server_token"
+            if tok.exists():
+                return tok.read_text(encoding="utf-8").strip()
         return ""
 
     def _setup_styles(self):
@@ -70,13 +114,16 @@ class AdminDesktopApp:
     def _build_menu(self):
         menubar = tk.Menu(self.root)
         file_menu = tk.Menu(menubar, tearoff=0)
+        file_menu.add_command(label="Start Local Server", command=self._start_server)
+        file_menu.add_command(label="Stop Local Server", command=self._stop_server)
         file_menu.add_command(label="Refresh Now", command=self._fetch_once)
         file_menu.add_separator()
-        file_menu.add_command(label="Exit", command=self.root.quit)
+        file_menu.add_command(label="Exit", command=self._on_close)
         menubar.add_cascade(label="File", menu=file_menu)
 
         view_menu = tk.Menu(menubar, tearoff=0)
         view_menu.add_command(label="Live Monitor", command=lambda: self._switch_tab("monitor"))
+        view_menu.add_command(label="Server & Model Terminal", command=lambda: self._switch_tab("terminal"))
         view_menu.add_command(label="Step Trace", command=lambda: self._switch_tab("trace"))
         view_menu.add_command(label="Device & Model", command=lambda: self._switch_tab("device"))
         view_menu.add_command(label="Settings", command=lambda: self._switch_tab("settings"))
@@ -84,31 +131,35 @@ class AdminDesktopApp:
         self.root.config(menu=menubar)
 
     def _build_layout(self):
-        # Top Status Bar
         topbar = ttk.Frame(self.root, padding=(16, 10))
         topbar.pack(fill="x")
         ttk.Label(topbar, text="Task Scheduling v2.1 — Admin Control Center", style="Title.TLabel").pack(side="left")
-        ttk.Label(topbar, textvariable=self.status_text, foreground="#10b981", font=("Segoe UI", 10, "bold")).pack(side="right")
+
+        right_bar = ttk.Frame(topbar)
+        right_bar.pack(side="right")
+        ttk.Button(right_bar, text="Start Server", style="Accent.TButton", command=self._start_server).pack(side="left", padx=(0, 8))
+        ttk.Button(right_bar, text="Stop Server", command=self._stop_server).pack(side="left", padx=(0, 14))
+        ttk.Label(right_bar, textvariable=self.status_text, foreground="#10b981", font=("Segoe UI", 10, "bold")).pack(side="left")
 
         main = ttk.Frame(self.root)
         main.pack(fill="both", expand=True)
 
-        # Left Sidebar
-        sidebar = ttk.Frame(main, style="Sidebar.TFrame", width=210, padding=10)
+        sidebar = ttk.Frame(main, style="Sidebar.TFrame", width=220, padding=10)
         sidebar.pack(side="left", fill="y")
         sidebar.pack_propagate(False)
 
         ttk.Button(sidebar, text="  Live Monitor", style="Nav.TButton", command=lambda: self._switch_tab("monitor")).pack(fill="x", pady=4)
+        ttk.Button(sidebar, text="  Server & Model Logs", style="Nav.TButton", command=lambda: self._switch_tab("terminal")).pack(fill="x", pady=4)
         ttk.Button(sidebar, text="  Step-by-Step Trace", style="Nav.TButton", command=lambda: self._switch_tab("trace")).pack(fill="x", pady=4)
         ttk.Button(sidebar, text="  Device & AI Model", style="Nav.TButton", command=lambda: self._switch_tab("device")).pack(fill="x", pady=4)
-        ttk.Button(sidebar, text="  Server Settings", style="Nav.TButton", command=lambda: self._switch_tab("settings")).pack(fill="x", pady=4)
+        ttk.Button(sidebar, text="  Settings", style="Nav.TButton", command=lambda: self._switch_tab("settings")).pack(fill="x", pady=4)
 
-        # Content Area
         self.content = ttk.Frame(main, padding=16)
         self.content.pack(side="right", fill="both", expand=True)
 
         self.tabs = {
             "monitor": self._build_monitor_tab(),
+            "terminal": self._build_terminal_tab(),
             "trace": self._build_trace_tab(),
             "device": self._build_device_tab(),
             "settings": self._build_settings_tab(),
@@ -117,8 +168,6 @@ class AdminDesktopApp:
 
     def _build_monitor_tab(self) -> ttk.Frame:
         frame = ttk.Frame(self.content)
-
-        # Left: Screenshot Canvas
         left = ttk.Frame(frame, style="Card.TFrame", padding=12, width=370)
         left.pack(side="left", fill="y", padx=(0, 14))
         left.pack_propagate(False)
@@ -127,7 +176,6 @@ class AdminDesktopApp:
         self.canvas.pack(fill="both", expand=True)
         ttk.Label(left, textvariable=self.device_summary_var, style="Sub.TLabel", wraplength=330).pack(anchor="w", pady=(8, 0))
 
-        # Right: Live Event Feed
         right = ttk.Frame(frame, style="Card.TFrame", padding=12)
         right.pack(side="right", fill="both", expand=True)
         ttk.Label(right, text="REAL-TIME AI DECISION FEED", style="Sub.TLabel").pack(anchor="w", pady=(0, 8))
@@ -144,6 +192,14 @@ class AdminDesktopApp:
             self.monitor_tree.heading(col, text=title)
             self.monitor_tree.column(col, width=w, anchor="w")
         self.monitor_tree.pack(fill="both", expand=True)
+        return frame
+
+    def _build_terminal_tab(self) -> ttk.Frame:
+        frame = ttk.Frame(self.content, style="Card.TFrame", padding=14)
+        ttk.Label(frame, text="LIVE SERVER & LOCAL MODEL TERMINAL", style="Sub.TLabel").pack(anchor="w", pady=(0, 10))
+        self.terminal_text = tk.Text(frame, bg="#06080c", fg="#10b981", font=("Consolas", 10), relief="flat", padx=12, pady=12)
+        self.terminal_text.pack(fill="both", expand=True)
+        self._append_terminal("Ready. Click 'Start Server' above to launch FastAPI & local AI inside this window.\n")
         return frame
 
     def _build_trace_tab(self) -> ttk.Frame:
@@ -174,7 +230,13 @@ class AdminDesktopApp:
 
     def _build_settings_tab(self) -> ttk.Frame:
         frame = ttk.Frame(self.content, style="Card.TFrame", padding=18)
-        ttk.Label(frame, text="SERVER CONNECTION SETTINGS", style="Sub.TLabel").pack(anchor="w", pady=(0, 14))
+        ttk.Label(frame, text="PERMANENT DESKTOP & SERVER SETTINGS", style="Sub.TLabel").pack(anchor="w", pady=(0, 14))
+
+        ttk.Label(frame, text="Server Script Path (server/main.py):", style="Card.TLabel").pack(anchor="w")
+        path_row = ttk.Frame(frame, style="Card.TFrame")
+        path_row.pack(anchor="w", pady=(4, 12))
+        ttk.Entry(path_row, textvariable=self.server_script, width=54).pack(side="left", padx=(0, 8))
+        ttk.Button(path_row, text="Browse...", command=self._browse_server_script).pack(side="left")
 
         ttk.Label(frame, text="Laptop Server URL:", style="Card.TLabel").pack(anchor="w")
         ttk.Entry(frame, textvariable=self.server_url, width=48).pack(anchor="w", pady=(4, 12))
@@ -182,12 +244,69 @@ class AdminDesktopApp:
         ttk.Label(frame, text="Pairing Token (X-TS-Token):", style="Card.TLabel").pack(anchor="w")
         ttk.Entry(frame, textvariable=self.api_token, width=48).pack(anchor="w", pady=(4, 14))
 
-        ttk.Button(frame, text="Test Connection", style="Accent.TButton", command=self._fetch_once).pack(anchor="w")
+        btn_row = ttk.Frame(frame, style="Card.TFrame")
+        btn_row.pack(anchor="w")
+        ttk.Button(btn_row, text="Save Settings", style="Accent.TButton", command=self._save_and_notify).pack(side="left", padx=(0, 8))
+        ttk.Button(btn_row, text="Test Connection", command=self._fetch_once).pack(side="left")
         return frame
+
+    def _browse_server_script(self):
+        path = filedialog.askopenfilename(title="Select server/main.py", filetypes=[("Python", "*.py")])
+        if path:
+            self.server_script.set(path)
+            self._save_config()
+
+    def _save_and_notify(self):
+        self._save_config()
+        messagebox.showinfo("Saved", "Settings saved permanently.")
+
+    def _append_terminal(self, text: str):
+        self.terminal_text.insert("end", text)
+        self.terminal_text.see("end")
+
+    def _start_server(self):
+        if self._server_proc and self._server_proc.poll() is None:
+            messagebox.showinfo("Server Running", "Local server is already running.")
+            return
+        script = self.server_script.get().strip()
+        if not script or not Path(script).exists():
+            messagebox.showerror("Missing Script", "Select server/main.py in Settings first.")
+            self._switch_tab("settings")
+            return
+        self._save_config()
+        self._switch_tab("terminal")
+        self._append_terminal(f"\n> python \"{script}\"\n")
+
+        def runner():
+            try:
+                self._server_proc = subprocess.Popen(
+                    ["python", script],
+                    cwd=str(Path(script).parent),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+                for line in self._server_proc.stdout:
+                    self.root.after(0, lambda l=line: self._append_terminal(l))
+            except Exception as e:
+                self.root.after(0, lambda err=e: self._append_terminal(f"[ERROR] {err}\n"))
+
+        threading.Thread(target=runner, daemon=True).start()
+
+    def _stop_server(self):
+        if self._server_proc and self._server_proc.poll() is None:
+            self._server_proc.terminate()
+            self._append_terminal("\n[Server stopped]\n")
+
+    def _on_close(self):
+        self._save_config()
+        self._stop_server()
+        self.root.destroy()
 
     def _switch_tab(self, name: str):
         self._active_tab = name
-        for k, f in self.tabs.items():
+        for f in self.tabs.values():
             f.pack_forget()
         self.tabs[name].pack(fill="both", expand=True)
 
@@ -213,11 +332,10 @@ class AdminDesktopApp:
                     data = json.loads(resp.read().decode("utf-8"))
                 self.root.after(0, lambda: self._render_state(data))
             except Exception:
-                self.root.after(0, lambda: self.status_text.set("Server Disconnected (start python main.py)"))
+                self.root.after(0, lambda: self.status_text.set("Server Disconnected"))
         threading.Thread(target=worker, daemon=True).start()
 
     def _render_state(self, data: dict):
-        self._latest_state = data
         mode = data.get("model_mode", "local_hybrid")
         self.status_text.set(f"LIVE • {mode}")
 

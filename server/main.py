@@ -33,10 +33,12 @@ from models import (
     RefreshWorkflowRequest,
     RefreshWorkflowResponse,
     SttResponse,
+    ValidateIntentRequest,
+    ValidateIntentResponse,
     VerifyActionRequest,
     VerifyActionResponse,
 )
-from ui_analyzer import plan_next_step, refresh_cached_workflow, verify_action_outcome
+from ui_analyzer import plan_next_step, refresh_cached_workflow, validate_user_intent, verify_action_outcome
 from telemetry import telemetry
 
 _discovery_stop = threading.Event()
@@ -190,6 +192,11 @@ async def set_mode(mode: str = Form(...)):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"Invalid mode: {mode}") from exc
     return {"status": "ok", "model_mode": config.model_mode.value}
+
+
+@app.post("/v2/validate-intent", response_model=ValidateIntentResponse, dependencies=[Depends(_verify_token)])
+async def api_validate_intent(req: ValidateIntentRequest):
+    return await validate_user_intent(req)
 
 
 @app.post("/v2/plan-step", response_model=PlannedStepResponse, dependencies=[Depends(_verify_token)])

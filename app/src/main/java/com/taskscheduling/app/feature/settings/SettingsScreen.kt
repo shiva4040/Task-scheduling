@@ -1,6 +1,7 @@
 package com.taskscheduling.app.feature.settings
 
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -162,63 +163,6 @@ fun SettingsScreen(
                     fontSize = 12.5.sp
                 )
             }
-
-            Box {
-                IconButton(
-                    onClick = { showOptionsMenu = true },
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = "Settings Menu Options",
-                        tint = colors.textPrimary
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = showOptionsMenu,
-                    onDismissRequest = { showOptionsMenu = false },
-                    modifier = Modifier.background(colors.surface)
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Reset All Settings", color = colors.textPrimary) },
-                        leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, tint = colors.textSecondary) },
-                        onClick = {
-                            showOptionsMenu = false
-                            showResetDialog = true
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Accessibility Setup", color = colors.textPrimary) },
-                        leadingIcon = { Icon(Icons.Default.Accessibility, contentDescription = null, tint = colors.textSecondary) },
-                        onClick = {
-                            showOptionsMenu = false
-                            try {
-                                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                }
-                                context.startActivity(intent)
-                            } catch (_: Exception) {}
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Voice Diagnostics", color = colors.textPrimary) },
-                        leadingIcon = { Icon(Icons.Default.Mic, contentDescription = null, tint = colors.textSecondary) },
-                        onClick = {
-                            showOptionsMenu = false
-                            onNavigateToDiagnosticCenter()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("About Task Scheduling", color = colors.textPrimary) },
-                        leadingIcon = { Icon(Icons.Default.Info, contentDescription = null, tint = colors.textSecondary) },
-                        onClick = {
-                            showOptionsMenu = false
-                            showAboutDialog = true
-                        }
-                    )
-                }
-            }
         }
 
         // 1b. Dedicated v2.1 Laptop Server Connection Card (Top of Settings)
@@ -330,6 +274,69 @@ fun SettingsScreen(
                                     }
                                 )
                             }
+                        }
+                    )
+                }
+            }
+        }
+
+        // 1c. In-App Update Checker & Installer Card
+        var updateStatus by remember { mutableStateOf("Current: v2.1") }
+        var latestApkUrl by remember { mutableStateOf("https://github.com/shiva4040/Task-scheduling/releases/latest/download/app-debug.apk") }
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "App Updates",
+                    color = colors.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(text = updateStatus, color = colors.textSecondary, fontSize = 12.sp)
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Glass3DButton(
+                        text = "Check Update",
+                        onClick = {
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                try {
+                                    val conn = (java.net.URL("https://api.github.com/repos/shiva4040/Task-scheduling/releases/latest").openConnection() as java.net.HttpURLConnection).apply {
+                                        connectTimeout = 4000
+                                        readTimeout = 4000
+                                    }
+                                    val body = conn.inputStream.bufferedReader().readText()
+                                    conn.disconnect()
+                                    val json = org.json.JSONObject(body)
+                                    val tag = json.optString("tag_name", "latest")
+                                    val assets = json.optJSONArray("assets")
+                                    if (assets != null) {
+                                        for (i in 0 until assets.length()) {
+                                            val a = assets.getJSONObject(i)
+                                            if (a.optString("name").endsWith(".apk")) {
+                                                latestApkUrl = a.optString("browser_download_url", latestApkUrl)
+                                                break
+                                            }
+                                        }
+                                    }
+                                    updateStatus = "Latest available: $tag"
+                                } catch (_: Exception) {
+                                    updateStatus = "Could not check (offline)"
+                                }
+                            }
+                        }
+                    )
+                    Glass3DButton(
+                        text = "Download APK",
+                        onClick = {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(latestApkUrl)).apply {
+                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                }
+                                context.startActivity(intent)
+                            } catch (_: Exception) {}
                         }
                     )
                 }

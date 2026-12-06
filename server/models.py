@@ -108,3 +108,17 @@ class SttResponse(BaseModel):
     language: str = "en"
     engine_used: str = "online"
     latency_ms: int = 0
+
+
+class ValidateIntentRequest(BaseModel):
+    goal: str
+    device_context: DeviceContext = Field(default_factory=DeviceContext)
+
+
+class ValidateIntentResponse(BaseModel):
+    valid: bool
+    can_handle: bool
+    understood_intent: str
+    clarification_needed: Optional[str] = None
+    suggested_steps_preview: List[str] = Field(default_factory=list)
+    latency_ms: int = 0

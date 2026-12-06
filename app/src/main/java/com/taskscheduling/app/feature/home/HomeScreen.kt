@@ -1,5 +1,10 @@
 package com.taskscheduling.app.feature.home
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,24 +28,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,7 +59,11 @@ import com.taskscheduling.app.ui.theme.AppTheme
 import com.taskscheduling.app.ui.theme.GlassCyan
 import com.taskscheduling.app.ui.theme.GlassEmerald
 import com.taskscheduling.app.ui.theme.GlassIndigo
+import com.taskscheduling.app.voice.SpeechEngineError
+import com.taskscheduling.app.voice.SpeechEngineListener
+import com.taskscheduling.app.voice.WhisperCppSpeechRecognitionEngine
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -68,6 +80,8 @@ fun HomeScreen(
     val uiState by viewModel.uiState.collectAsState()
     val activities by viewModel.activities.collectAsState()
     val colors = AppTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     val controller = TaskSchedulingAccessibilityService.instance?.assistantController
     val fallbackMessages = remember {
@@ -75,16 +89,79 @@ fun HomeScreen(
             listOf(
                 AssistantChatMessage(
                     isUser = false,
-                    text = "Hi! Tell me what you want to automate on your phone (e.g. \"Change my wallpaper\" or \"Open Bluetooth\")."
+                    text = "Hi! Tap the mic or type any command (e.g. \"Change my wallpaper\" or \"Open Bluetooth\")."
                 )
             )
         )
     }
     val chatMessages by (controller?.chatMessages ?: fallbackMessages).collectAsState()
 
-    var showMenu by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
+    val whisperEngine = remember(context) { WhisperCppSpeechRecognitionEngine.getInstance(context) }
+    var isMicListening by remember { mutableStateOf(false) }
+    var committedSpeechPrefix by remember { mutableStateOf("") }
 
+    fun startWhisperMic() {
+        committedSpeechPrefix = uiState.commandText.trim()
+        scope.launch {
+            if (!whisperEngine.isModelLoaded) {
+                whisperEngine.initialize()
+            }
+            val started = whisperEngine.startListening(
+                object : SpeechEngineListener {
+                    override fun onReady() {
+                        isMicListening = true
+                    }
+
+                    override fun onBeginningOfSpeech() {}
+
+                    override fun onPartialResult(hypothesis: String) {
+                        val clean = hypothesis.trim()
+                        if (clean.isNotEmpty()) {
+                            val combined = if (committedSpeechPrefix.isEmpty()) clean else "$committedSpeechPrefix $clean"
+                            viewModel.onCommandChange(combined)
+                        }
+                    }
+
+                    override fun onResult(recognizedText: String) {
+                        val clean = recognizedText.trim()
+                        if (clean.isNotEmpty()) {
+                            val combined = if (committedSpeechPrefix.isEmpty()) clean else "$committedSpeechPrefix $clean"
+                            committedSpeechPrefix = combined
+                            viewModel.onCommandChange(combined)
+                        }
+                    }
+
+                    override fun onError(error: SpeechEngineError) {
+                        isMicListening = false
+                    }
+
+                    override fun onStopped() {
+                        isMicListening = false
+                    }
+                },
+                continuous = true
+            )
+            if (started) isMicListening = true
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startWhisperMic()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isMicListening) {
+                whisperEngine.stopListening()
+            }
+        }
+    }
+
+    val listState = rememberLazyListState()
     LaunchedEffect(chatMessages.size) {
         if (chatMessages.isNotEmpty()) {
             listState.animateScrollToItem(chatMessages.lastIndex)
@@ -95,9 +172,10 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
+            .imePadding()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        // Minimal Chatbot Header
+        // Minimal Chatbot Header (no three-dot menu)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -145,42 +223,6 @@ fun HomeScreen(
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
                 )
-
-                Box {
-                    IconButton(onClick = { showMenu = true }) {
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = "More options",
-                            tint = colors.textPrimary
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showMenu,
-                        onDismissRequest = { showMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Tasks") },
-                            onClick = {
-                                showMenu = false
-                                onNavigateToTasks()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("AI Preview") },
-                            onClick = {
-                                showMenu = false
-                                onNavigateToAiPreview()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Profile") },
-                            onClick = {
-                                showMenu = false
-                                onNavigateToProfile()
-                            }
-                        )
-                    }
-                }
             }
         }
 
@@ -266,7 +308,7 @@ fun HomeScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Bottom Chatbot Input Bar (Type + Send + Mic)
+        // Bottom Chatbot Input Bar (Type + Send + Live Continuous Whisper Mic)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -275,12 +317,17 @@ fun HomeScreen(
             OutlinedTextField(
                 value = uiState.commandText,
                 onValueChange = { viewModel.onCommandChange(it) },
-                placeholder = { Text("Type a command...", fontSize = 13.sp) },
+                placeholder = {
+                    Text(
+                        if (isMicListening) "Listening (Whisper live)..." else "Type or speak a command...",
+                        fontSize = 13.sp
+                    )
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = GlassCyan,
-                    unfocusedBorderColor = colors.borderSubtle,
+                    focusedBorderColor = if (isMicListening) Color(0xFFEF4444) else GlassCyan,
+                    unfocusedBorderColor = if (isMicListening) Color(0xFFEF4444) else colors.borderSubtle,
                     focusedTextColor = colors.textPrimary,
                     unfocusedTextColor = colors.textPrimary
                 ),
@@ -289,9 +336,14 @@ fun HomeScreen(
 
             IconButton(
                 onClick = {
+                    if (isMicListening) {
+                        whisperEngine.stopListening()
+                        isMicListening = false
+                    }
                     val cmd = uiState.commandText.trim()
                     if (cmd.isNotEmpty()) {
                         viewModel.onCommandChange("")
+                        committedSpeechPrefix = ""
                         if (controller != null) {
                             controller.addChatMessage(isUser = true, text = cmd)
                             controller.processCommand(cmd)
@@ -313,17 +365,32 @@ fun HomeScreen(
             }
 
             IconButton(
-                onClick = onNavigateToVoice,
+                onClick = {
+                    if (isMicListening) {
+                        whisperEngine.stopListening()
+                        isMicListening = false
+                    } else {
+                        val hasMic = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasMic) {
+                            startWhisperMic()
+                        } else {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }
+                },
                 modifier = Modifier
                     .size(46.dp)
                     .clip(CircleShape)
-                    .background(GlassCyan.copy(alpha = 0.2f))
-                    .border(1.dp, GlassCyan, CircleShape)
+                    .background(if (isMicListening) Color(0xFFEF4444).copy(alpha = 0.22f) else GlassCyan.copy(alpha = 0.2f))
+                    .border(1.dp, if (isMicListening) Color(0xFFEF4444) else GlassCyan, CircleShape)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Mic,
-                    contentDescription = "Voice command",
-                    tint = GlassCyan
+                    imageVector = if (isMicListening) Icons.Default.Stop else Icons.Default.Mic,
+                    contentDescription = if (isMicListening) "Stop listening" else "Voice input",
+                    tint = if (isMicListening) Color(0xFFEF4444) else GlassCyan
                 )
             }
         }
