@@ -73,7 +73,13 @@ Previous Steps:
 Current Screen UI Elements:
 {_format_nodes_for_prompt(req.ui_nodes)}
 
-Decide ONLY the single NEXT action to move closer to the goal.
+Decide ONLY the single NEXT coordinate-based action to move closer to the goal.
+Rules for coordinate-based gestures:
+- Use "TAP" with (x, y) inside 0..{ctx.screen_width} x 0..{ctx.screen_height} to click an element.
+- Use "SWIPE" with (x, y) -> (end_x, end_y) to scroll lists, swipe up on Home for App Drawer, or open Quick Settings.
+- Use "TEXT_INPUT" with text_input when typing into a focused search/input field.
+- Use "BACK" or "HOME" for system navigation, and "DONE" with is_done=true when the goal is complete.
+
 Return STRICT JSON with keys:
 {{
   "action_type": "TAP" | "SWIPE" | "HOME" | "BACK" | "TEXT_INPUT" | "WAIT" | "DONE",
@@ -235,6 +241,23 @@ def _dict_to_step(parsed: dict, engine_used: str, latency_ms: int) -> PlannedSte
     )
 
 
+def _validate_and_clamp_step(step: PlannedStepResponse, ctx: DeviceContext) -> PlannedStepResponse:
+    """Self-check: clamps coordinates to the device's physical screen bounds."""
+    max_w = max(ctx.screen_width, 1)
+    max_h = max(ctx.screen_height, 1)
+    if step.action_type in ("TAP", "LONG_PRESS", "DOUBLE_TAP"):
+        step.x = max(0, min(step.x, max_w - 1))
+        step.y = max(0, min(step.y, max_h - 1))
+    elif step.action_type in ("SWIPE", "DRAG"):
+        step.x = max(0, min(step.x, max_w - 1))
+        step.y = max(0, min(step.y, max_h - 1))
+        if step.end_x is not None:
+            step.end_x = max(0, min(step.end_x, max_w - 1))
+        if step.end_y is not None:
+            step.end_y = max(0, min(step.end_y, max_h - 1))
+    return step
+
+
 async def plan_next_step(req: PlanStepRequest) -> PlannedStepResponse:
     t0 = time.perf_counter()
     mode = ModelMode(req.preferred_mode) if req.preferred_mode else config.model_mode
@@ -244,17 +267,17 @@ async def plan_next_step(req: PlanStepRequest) -> PlannedStepResponse:
         if mode == ModelMode.ONLINE_GEMINI:
             parsed, eng = await _call_gemini(prompt, req.screenshot_base64)
             if parsed.get("action_type"):
-                return _dict_to_step(parsed, eng, int((time.perf_counter() - t0) * 1000))
+                return _validate_and_clamp_step(_dict_to_step(parsed, eng, int((time.perf_counter() - t0) * 1000)), req.device_context)
 
         elif mode == ModelMode.ONLINE_OPENAI:
             parsed, eng = await _call_openai(prompt, req.screenshot_base64)
             if parsed.get("action_type"):
-                return _dict_to_step(parsed, eng, int((time.perf_counter() - t0) * 1000))
+                return _validate_and_clamp_step(_dict_to_step(parsed, eng, int((time.perf_counter() - t0) * 1000)), req.device_context)
 
         elif mode == ModelMode.LOCAL_VLM:
             parsed, eng = await _call_ollama(prompt, req.screenshot_base64, use_vision=True)
             if parsed.get("action_type"):
-                return _dict_to_step(parsed, eng, int((time.perf_counter() - t0) * 1000))
+                return _validate_and_clamp_step(_dict_to_step(parsed, eng, int((time.perf_counter() - t0) * 1000)), req.device_context)
 
         else:  # LOCAL_HYBRID
             # Try local Ollama text/vision if running; otherwise instant node matcher
@@ -262,7 +285,7 @@ async def plan_next_step(req: PlanStepRequest) -> PlannedStepResponse:
                 use_vis = bool(req.screenshot_base64) and not req.ui_nodes
                 parsed, eng = await _call_ollama(prompt, req.screenshot_base64, use_vision=use_vis)
                 if parsed.get("action_type"):
-                    return _dict_to_step(parsed, eng, int((time.perf_counter() - t0) * 1000))
+                    return _validate_and_clamp_step(_dict_to_step(parsed, eng, int((time.perf_counter() - t0) * 1000)), req.device_context)
             except Exception:
                 pass
     except Exception:
@@ -271,7 +294,7 @@ async def plan_next_step(req: PlanStepRequest) -> PlannedStepResponse:
 
     fallback = _heuristic_match_node(req.goal, req.ui_nodes, len(req.history), req.device_context)
     fallback.latency_ms = int((time.perf_counter() - t0) * 1000)
-    return fallback
+    return _validate_and_clamp_step(fallback, req.device_context)
 
 
 async def verify_action_outcome(req: VerifyActionRequest) -> VerifyActionResponse:

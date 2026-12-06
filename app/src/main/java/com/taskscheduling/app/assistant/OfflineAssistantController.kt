@@ -201,6 +201,9 @@ class OfflineAssistantController(
     var onOpenTasksRequested: ((filterTab: String) -> Unit)? = null
     var onOpenEditTaskRequested: ((taskId: String) -> Unit)? = null
 
+    // Version 2.1 AI Automation hook for dynamic step-by-step discovery & replay
+    var v2GoalExecutor: (suspend (goal: String, onStep: (String) -> Unit) -> com.taskscheduling.app.v2.V2ExecutionResult)? = null
+
     // Continuous listening lifecycle controls
     var isContinuousListening: Boolean = false
     var autoResumeDelayMs: Long = 1200L
@@ -587,6 +590,11 @@ class OfflineAssistantController(
                 pendingAction = null
                 confirmationGranted = false
                 val isGreeting = LocalCommandResolver.isGreeting(trimmed)
+                val v2Exec = v2GoalExecutor
+                if (!isGreeting && v2Exec != null && !trimmed.contains("tasks", ignoreCase = true) && !trimmed.contains("task", ignoreCase = true)) {
+                    runV2GoalWithLiveChat(trimmed, v2Exec)
+                    return
+                }
                 val msg = if (isGreeting) {
                     "Hello! How can I help you today?"
                 } else if (trimmed.contains("tasks", ignoreCase = true) || trimmed.contains("task", ignoreCase = true)) {
@@ -611,6 +619,11 @@ class OfflineAssistantController(
             }
             is CommandResolutionResult.WorkflowNotFound -> {
                 val query = resolution.workflowName ?: trimmed
+                val v2Exec = v2GoalExecutor
+                if (v2Exec != null) {
+                    runV2GoalWithLiveChat(trimmed, v2Exec)
+                    return
+                }
                 AssistantLogger.w("Assistant", "[COMMAND_INTENT] WORKFLOW_NOT_FOUND: \"$query\" for \"$trimmed\"")
                 updateDebugInfo(rawVoskJson, trimmed, normalized, "WORKFLOW_NOT_FOUND: $query", "NONE")
                 pendingAction = null
@@ -735,6 +748,42 @@ class OfflineAssistantController(
                         message = formatConfirmationMessage(resolution.intent, workflow)
                     ))
                 }
+            }
+        }
+    }
+
+    private fun runV2GoalWithLiveChat(
+        goal: String,
+        executor: suspend (String, (String) -> Unit) -> com.taskscheduling.app.v2.V2ExecutionResult
+    ) {
+        coroutineScope.launch {
+            setUiState(AssistantUiState.Processing("Starting v2.1 AI: $goal"))
+            addChatMessage(isUser = false, text = "Starting: \"$goal\"")
+            val result = try {
+                executor(goal) { stepMsg ->
+                    addChatMessage(isUser = false, text = "• $stepMsg")
+                    setUiState(AssistantUiState.Processing(stepMsg))
+                }
+            } catch (e: Exception) {
+                addChatMessage(isUser = false, text = "Error: ${e.message ?: "Execution failed"}")
+                setUiState(AssistantUiState.Error(e.message ?: "v2 execution failed"))
+                return@launch
+            }
+
+            if (result.success) {
+                val summary = "${result.message} (${result.stepsExecuted} steps)"
+                addChatMessage(isUser = false, text = "Done: $summary")
+                setUiState(
+                    AssistantUiState.Completed(
+                        workflowName = goal,
+                        completedSteps = result.stepsExecuted,
+                        totalSteps = result.stepsExecuted,
+                        message = summary
+                    )
+                )
+            } else {
+                addChatMessage(isUser = false, text = "Stopped: ${result.message}")
+                setUiState(AssistantUiState.Error(result.message))
             }
         }
     }

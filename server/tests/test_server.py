@@ -107,3 +107,34 @@ def test_unauthorized_request_rejected():
 
     resp_bad = client.post("/v2/plan-step", json={"goal": "Change my wallpaper"}, headers={"X-TS-Token": "wrong-token"})
     assert resp_bad.status_code == 401
+
+
+def test_register_device_and_multi_device_bounds():
+    devices = [
+        {"manufacturer": "Samsung", "model": "Galaxy Tab A9", "ui_skin": "OneUI", "screen_width": 1600, "screen_height": 2560, "orientation": "LANDSCAPE"},
+        {"manufacturer": "Xiaomi", "model": "Redmi Note 13", "ui_skin": "MIUI", "screen_width": 1080, "screen_height": 2400, "orientation": "PORTRAIT"},
+        {"manufacturer": "Google", "model": "Pixel 8", "ui_skin": "Pixel UI", "screen_width": 720, "screen_height": 1600, "orientation": "PORTRAIT"},
+    ]
+    for dev in devices:
+        reg = client.post("/v2/register-device", json=dev, headers=AUTH_HEADERS)
+        assert reg.status_code == 200
+        assert reg.json()["status"] == "registered"
+
+        # Step 2 (history non-empty) without visible target -> contextual SWIPE within screen bounds
+        plan = client.post(
+            "/v2/plan-step",
+            json={
+                "goal": "Open Bluetooth and turn it on",
+                "step_index": 2,
+                "device_context": dev,
+                "history": [{"step_number": 1, "action_type": "HOME", "label": "Go to Home"}],
+                "ui_nodes": [],
+            },
+            headers=AUTH_HEADERS,
+        )
+        assert plan.status_code == 200
+        data = plan.json()
+        assert data["action_type"] == "SWIPE"
+        assert 0 <= data["x"] < dev["screen_width"]
+        assert 0 <= data["y"] < dev["screen_height"]
+        assert 0 <= data["end_y"] < dev["screen_height"]

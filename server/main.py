@@ -24,6 +24,7 @@ import uvicorn
 
 from config import ModelMode, config
 from models import (
+    DeviceContext,
     PlannedStepResponse,
     PlanStepRequest,
     RefreshWorkflowRequest,
@@ -107,6 +108,20 @@ async def health():
         "online_gemini_configured": bool(config.gemini_api_key),
         "online_openai_configured": bool(config.openai_api_key),
         "online_groq_stt_configured": bool(config.groq_api_key),
+    }
+
+
+@app.post("/v2/register-device", dependencies=[Depends(_verify_token)])
+async def register_device(ctx: DeviceContext):
+    """Stores the connected Android device's hardware/OS/UI-skin context for contextual planning."""
+    from pathlib import Path
+    profile_path = Path(__file__).resolve().parent / ".device_profile.json"
+    profile_path.write_text(ctx.model_dump_json(indent=2), encoding="utf-8")
+    return {
+        "status": "registered",
+        "device": f"{ctx.manufacturer} {ctx.model}",
+        "ui_skin": ctx.ui_skin,
+        "android_version": ctx.android_version,
     }
 
 

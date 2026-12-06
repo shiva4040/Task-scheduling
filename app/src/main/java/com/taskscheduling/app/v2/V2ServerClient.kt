@@ -116,6 +116,17 @@ class V2ServerClient(
         }
     }
 
+    suspend fun registerDevice(
+        serverUrl: String,
+        deviceContext: DeviceContextInfo,
+        apiToken: String = ""
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            postJson("${serverUrl.trimEnd('/')}/v2/register-device", deviceContext.toJson(), apiToken)
+            Unit
+        }
+    }
+
     suspend fun planNextStep(
         serverUrl: String,
         goal: String,

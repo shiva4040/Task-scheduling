@@ -259,8 +259,9 @@ class V2OrchestratorTest {
             assertTrue(result.revisedWorkflow)
             assertEquals(1, verifyCalls)
             val updated = repo.getWorkflow("wf-1")!!
-            assertEquals(250, updated.steps[0].startX)
-            assertEquals(350, updated.steps[0].startY)
+            assertEquals("HOME", updated.steps[0].actionType.name)
+            assertEquals(250, updated.steps[1].startX)
+            assertEquals(350, updated.steps[1].startY)
         } finally {
             server.close()
         }

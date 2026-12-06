@@ -90,6 +90,9 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
             taskNotificationScheduler = notificationScheduler,
             deviceProfileProvider = { AccessibilityUtils.getDeviceProfile(this) }
         ).apply {
+            v2GoalExecutor = { goal, onStep ->
+                v2Orchestrator.executeGoal(goal, onStatusUpdate = onStep)
+            }
             onOpenAddTaskRequested = { draft ->
                 try {
                     val intent = Intent(this@TaskSchedulingAccessibilityService, MainActivity::class.java).apply {

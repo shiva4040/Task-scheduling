@@ -12,6 +12,7 @@ import com.taskscheduling.app.domain.model.BubbleColorPreset
 import com.taskscheduling.app.domain.model.ExpandedWindowSize
 import com.taskscheduling.app.domain.model.WindowTheme
 import com.taskscheduling.app.feature.diagnostics.VoiceBotDiagnosticTracker
+import com.taskscheduling.app.v2.DeviceContextProvider
 import com.taskscheduling.app.v2.V2ServerClient
 import com.taskscheduling.app.v2.V2ServerDiscovery
 import com.taskscheduling.app.voice.LanguageMode
@@ -154,7 +155,9 @@ class BotSettingsViewModel(
             result.fold(
                 onSuccess = { foundUrl ->
                     updatePreferences(preferences.value.copy(v2ServerUrl = foundUrl))
-                    _v2ServerStatus.value = "Found & Verified: $foundUrl"
+                    val ctx = DeviceContextProvider.collect(context)
+                    v2Client.registerDevice(foundUrl, ctx, preferences.value.v2ServerToken)
+                    _v2ServerStatus.value = "Found & Verified: $foundUrl (${ctx.manufacturer} ${ctx.model})"
                 },
                 onFailure = { err ->
                     _v2ServerStatus.value = "Discovery failed: ${err.message ?: "No server found"}"
@@ -166,11 +169,16 @@ class BotSettingsViewModel(
     fun testV2ServerConnection() {
         viewModelScope.launch {
             _v2ServerStatus.value = "Checking..."
-            val result = v2Client.checkHealth(preferences.value.v2ServerUrl)
-            _v2ServerStatus.value = result.fold(
-                onSuccess = { "Connected (v${it.version} • ${it.modelMode})" },
-                onFailure = { "Offline / Unreachable" }
-            )
+            val url = preferences.value.v2ServerUrl
+            val result = v2Client.checkHealth(url)
+            if (result.isSuccess) {
+                val info = result.getOrThrow()
+                val ctx = DeviceContextProvider.collect(context)
+                v2Client.registerDevice(url, ctx, preferences.value.v2ServerToken)
+                _v2ServerStatus.value = "Connected (v${info.version} • ${info.modelMode} • ${ctx.model})"
+            } else {
+                _v2ServerStatus.value = "Offline / Unreachable"
+            }
         }
     }
 

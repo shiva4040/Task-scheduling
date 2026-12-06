@@ -177,7 +177,24 @@ class V2AutomationOrchestrator(
         val recordedSteps = mutableListOf<WorkflowStep>()
         val history = mutableListOf<V2StepHistoryItem>()
 
-        for (stepIdx in 1..maxSteps) {
+        // Always start from Home screen before performing any discovered action
+        onStatusUpdate?.invoke("Going to Home screen...")
+        deviceDriver.performHome()
+        val homeStep = WorkflowStep(
+            id = UUID.randomUUID().toString(),
+            order = 1,
+            type = ActionType.HOME,
+            description = "Go to Home Screen",
+            stepNumber = 1,
+            label = "Go to Home Screen",
+            actionType = ActionType.HOME,
+            isVerified = true
+        )
+        recordedSteps.add(homeStep)
+        history.add(V2StepHistoryItem(1, ActionType.HOME.name, homeStep.label, 0, 0, null))
+        delay(350L)
+
+        for (stepIdx in 2..(maxSteps + 1)) {
             onStatusUpdate?.invoke("Analyzing screen (Step $stepIdx)...")
             val screenshot = deviceDriver.captureScreenshotBase64()
             val nodes = deviceDriver.captureUiNodes()
@@ -248,24 +265,6 @@ class V2AutomationOrchestrator(
                 )
             )
             delay(planned.waitAfterMs.coerceIn(250L, 2000L))
-        }
-
-        // Return Home at the end if the last step wasn't already HOME
-        if (recordedSteps.isNotEmpty() && recordedSteps.last().actionType != ActionType.HOME) {
-            deviceDriver.performHome()
-            val homeStepIdx = recordedSteps.size + 1
-            recordedSteps.add(
-                WorkflowStep(
-                    id = UUID.randomUUID().toString(),
-                    order = homeStepIdx,
-                    type = ActionType.HOME,
-                    description = "Return to Home",
-                    stepNumber = homeStepIdx,
-                    label = "Return to Home",
-                    actionType = ActionType.HOME,
-                    isVerified = true
-                )
-            )
         }
 
         var savedId: String? = null
