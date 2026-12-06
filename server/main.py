@@ -100,9 +100,16 @@ app.add_middleware(
         "http://127.0.0.1",
         "https://task-scheduling4040.vercel.app",
     ],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "X-TS-Token"],
 )
+
+
+@app.middleware("http")
+async def add_private_network_header(request, call_next):
+    response = await call_next(request)
+    response.headers["Access-Control-Allow-Private-Network"] = "true"
+    return response
 
 
 @app.get("/health")
