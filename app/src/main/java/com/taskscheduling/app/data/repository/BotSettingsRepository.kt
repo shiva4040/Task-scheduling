@@ -57,6 +57,10 @@ class BotSettingsRepository(context: Context) {
             putBoolean(KEY_CONTINUOUS_LISTENING, preferences.continuousListening)
             putString(KEY_LANGUAGE_MODE, preferences.languageMode.name)
             putBoolean(KEY_PERSISTENT_FLOATING, preferences.persistentFloatingMode)
+            putString(KEY_V2_SERVER_URL, preferences.v2ServerUrl)
+            putBoolean(KEY_V2_HYBRID_STT, preferences.v2HybridSttEnabled)
+            putBoolean(KEY_V2_AI_AGENT, preferences.v2AiAgentEnabled)
+            putString(KEY_V2_MODEL_MODE, preferences.v2ModelMode)
             apply()
         }
         _botPreferences.value = preferences
@@ -133,7 +137,11 @@ class BotSettingsRepository(context: Context) {
             tapToListen = prefs.getBoolean(KEY_TAP_TO_LISTEN, true),
             continuousListening = prefs.getBoolean(KEY_CONTINUOUS_LISTENING, false),
             languageMode = lang,
-            persistentFloatingMode = prefs.getBoolean(KEY_PERSISTENT_FLOATING, true)
+            persistentFloatingMode = prefs.getBoolean(KEY_PERSISTENT_FLOATING, true),
+            v2ServerUrl = prefs.getString(KEY_V2_SERVER_URL, "http://192.168.1.100:8000") ?: "http://192.168.1.100:8000",
+            v2HybridSttEnabled = prefs.getBoolean(KEY_V2_HYBRID_STT, true),
+            v2AiAgentEnabled = prefs.getBoolean(KEY_V2_AI_AGENT, true),
+            v2ModelMode = prefs.getString(KEY_V2_MODEL_MODE, "local_hybrid") ?: "local_hybrid"
         )
     }
 
@@ -159,6 +167,10 @@ class BotSettingsRepository(context: Context) {
         private const val KEY_CONTINUOUS_LISTENING = "continuous_listening"
         private const val KEY_LANGUAGE_MODE = "language_mode"
         private const val KEY_PERSISTENT_FLOATING = "persistent_floating_mode"
+        private const val KEY_V2_SERVER_URL = "v2_server_url"
+        private const val KEY_V2_HYBRID_STT = "v2_hybrid_stt"
+        private const val KEY_V2_AI_AGENT = "v2_ai_agent"
+        private const val KEY_V2_MODEL_MODE = "v2_model_mode"
 
         @Volatile
         private var instance: BotSettingsRepository? = null

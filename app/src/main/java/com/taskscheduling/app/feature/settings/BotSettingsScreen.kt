@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -30,6 +31,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -449,6 +453,88 @@ fun BotSettingsScreen(
                         fontSize = 11.sp,
                         lineHeight = 18.sp
                     )
+                }
+            }
+
+            // Section 4b: Version 2.0 AI Server & Hybrid STT
+            val v2Status by viewModel.v2ServerStatus.collectAsState()
+            var serverUrlInput by remember(prefs.v2ServerUrl) { mutableStateOf(prefs.v2ServerUrl) }
+            GlassCard(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    GlassSectionHeader(
+                        title = "Version 2.0 AI Server & Hybrid STT",
+                        subtitle = "Laptop/Remote UI vision server, instant step replay & 24h refresh"
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    OutlinedTextField(
+                        value = serverUrlInput,
+                        onValueChange = {
+                            serverUrlInput = it
+                            viewModel.setV2ServerUrl(it)
+                        },
+                        label = { Text("Laptop / Server URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Status: $v2Status",
+                            color = colors.textSecondary,
+                            fontSize = 11.5.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Glass3DButton(
+                            text = "Test Server",
+                            onClick = { viewModel.testV2ServerConnection() }
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                            Text("Hybrid Online/Offline STT", color = colors.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Uses fast online STT when connected; auto-switches to offline Whisper", color = colors.textSecondary, fontSize = 11.5.sp)
+                        }
+                        Switch(
+                            checked = prefs.v2HybridSttEnabled,
+                            onCheckedChange = { viewModel.setV2HybridSttEnabled(it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = GlassIndigo, checkedTrackColor = GlassIndigo.copy(alpha = 0.3f))
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                            Text("v2 AI Discovery & Auto-Verify", color = colors.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Records AI-discovered steps locally and verifies final output", color = colors.textSecondary, fontSize = 11.5.sp)
+                        }
+                        Switch(
+                            checked = prefs.v2AiAgentEnabled,
+                            onCheckedChange = { viewModel.setV2AiAgentEnabled(it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = GlassIndigo, checkedTrackColor = GlassIndigo.copy(alpha = 0.3f))
+                        )
+                    }
                 }
             }
 

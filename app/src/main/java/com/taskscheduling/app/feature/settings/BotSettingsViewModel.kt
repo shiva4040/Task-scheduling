@@ -12,10 +12,13 @@ import com.taskscheduling.app.domain.model.BubbleColorPreset
 import com.taskscheduling.app.domain.model.ExpandedWindowSize
 import com.taskscheduling.app.domain.model.WindowTheme
 import com.taskscheduling.app.feature.diagnostics.VoiceBotDiagnosticTracker
+import com.taskscheduling.app.v2.V2ServerClient
 import com.taskscheduling.app.voice.LanguageMode
 import com.taskscheduling.app.voice.WhisperCppSpeechRecognitionEngine
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -30,6 +33,10 @@ class BotSettingsViewModel(
     private val tracker = VoiceBotDiagnosticTracker.getInstance(context)
     val systemOverview = tracker.systemOverview
     val speechModel = tracker.speechModel
+
+    private val _v2ServerStatus = MutableStateFlow("Not checked")
+    val v2ServerStatus: StateFlow<String> = _v2ServerStatus.asStateFlow()
+    private val v2Client = V2ServerClient()
 
     fun updatePreferences(newPrefs: BotPreferences) {
         viewModelScope.launch {
@@ -116,6 +123,33 @@ class BotSettingsViewModel(
         val a11y = TaskSchedulingAccessibilityService.instance
         if (enabled) {
             a11y?.overlayManager?.showFloatingAssistantShortcut()
+        }
+    }
+
+    fun setV2ServerUrl(url: String) {
+        updatePreferences(preferences.value.copy(v2ServerUrl = url.trim()))
+    }
+
+    fun setV2HybridSttEnabled(enabled: Boolean) {
+        updatePreferences(preferences.value.copy(v2HybridSttEnabled = enabled))
+    }
+
+    fun setV2AiAgentEnabled(enabled: Boolean) {
+        updatePreferences(preferences.value.copy(v2AiAgentEnabled = enabled))
+    }
+
+    fun setV2ModelMode(mode: String) {
+        updatePreferences(preferences.value.copy(v2ModelMode = mode))
+    }
+
+    fun testV2ServerConnection() {
+        viewModelScope.launch {
+            _v2ServerStatus.value = "Checking..."
+            val result = v2Client.checkHealth(preferences.value.v2ServerUrl)
+            _v2ServerStatus.value = result.fold(
+                onSuccess = { "Connected (v${it.version} • ${it.modelMode})" },
+                onFailure = { "Offline / Unreachable" }
+            )
         }
     }
 

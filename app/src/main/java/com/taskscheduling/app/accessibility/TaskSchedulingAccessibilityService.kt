@@ -51,6 +51,8 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
         private set
     lateinit var assistantController: com.taskscheduling.app.assistant.OfflineAssistantController
         private set
+    lateinit var v2Orchestrator: com.taskscheduling.app.v2.V2AutomationOrchestrator
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -64,6 +66,17 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
             context = this,
             serviceProvider = { this }
         )
+        val settingsRepo = com.taskscheduling.app.data.repository.BotSettingsRepository.getInstance(this)
+        v2Orchestrator = com.taskscheduling.app.v2.V2AutomationOrchestrator(
+            persistenceRepository = persistenceRepository,
+            serverClient = com.taskscheduling.app.v2.V2ServerClient(),
+            deviceDriver = com.taskscheduling.app.v2.AccessibilityV2DeviceDriver(this),
+            serverUrlProvider = { settingsRepo.getPreferences().v2ServerUrl },
+            modelModeProvider = { settingsRepo.getPreferences().v2ModelMode },
+            aiAgentEnabledProvider = { settingsRepo.getPreferences().v2AiAgentEnabled }
+        )
+        com.taskscheduling.app.v2.WorkflowRefreshScheduler.schedule24HourRefresh(this)
+
         val commandResolver = com.taskscheduling.app.assistant.LocalCommandResolver()
         val workflowResolver = com.taskscheduling.app.assistant.LocalWorkflowResolver(persistenceRepository)
         assistantController = com.taskscheduling.app.assistant.OfflineAssistantController(

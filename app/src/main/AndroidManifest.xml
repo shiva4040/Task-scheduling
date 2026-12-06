@@ -37,6 +37,15 @@
         </receiver>
 
         <receiver
+            android:name=".v2.WorkflowRefreshReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="com.taskscheduling.app.ACTION_V2_SILENT_REFRESH" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
             android:name=".voice.VoiceDiagnosticReceiver"
             android:exported="true">
             <intent-filter>
