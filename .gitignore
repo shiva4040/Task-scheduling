@@ -27,3 +27,5 @@ dev-assets/whisper/
 server/.server_token
 **/__pycache__/
 .pytest_cache/
+local_models/hf_cache/
+local_models/data/
