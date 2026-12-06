@@ -6,5 +6,6 @@
     android:notificationTimeout="50"
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
     android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews|flagReportViewIds|flagRetrieveInteractiveWindows"
     android:settingsActivity="com.taskscheduling.app.MainActivity" />

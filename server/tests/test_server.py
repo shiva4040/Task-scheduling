@@ -1,0 +1,99 @@
+"""Unit tests for Task Scheduling v2 FastAPI server."""
+
+import sys
+from pathlib import Path
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from main import app  # noqa: E402
+
+client = TestClient(app)
+
+
+def test_health():
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "ok"
+    assert data["version"] == "2.0.0"
+
+
+def test_plan_step_matches_settings_node():
+    payload = {
+        "goal": "Change my wallpaper",
+        "step_index": 1,
+        "device_context": {
+            "manufacturer": "Samsung",
+            "model": "Galaxy S24",
+            "ui_skin": "OneUI",
+            "android_version": "14",
+            "api_level": 34,
+            "screen_width": 1080,
+            "screen_height": 2340,
+        },
+        "ui_nodes": [
+            {
+                "text": "Settings",
+                "content_desc": "Settings",
+                "clickable": True,
+                "bounds": [100, 400, 300, 600],
+                "center_x": 200,
+                "center_y": 500,
+            }
+        ],
+    }
+    resp = client.post("/v2/plan-step", json=payload)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["action_type"] == "TAP"
+    assert data["x"] == 200
+    assert data["y"] == 500
+    assert data["is_done"] is False
+
+
+def test_verify_action_detects_error_screen():
+    payload = {
+        "goal": "Change my wallpaper",
+        "executed_steps": [
+            {"step_number": 1, "action_type": "TAP", "label": "Tap Settings", "x": 200, "y": 500}
+        ],
+        "ui_nodes": [
+            {"text": "Unfortunately, Settings has stopped", "clickable": False, "center_x": 540, "center_y": 1000}
+        ],
+    }
+    resp = client.post("/v2/verify-action", json=payload)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["verified"] is False
+    assert data["should_revise"] is True
+
+
+def test_refresh_workflow_updates_shifted_coordinates():
+    payload = {
+        "workflow_id": "wf-1",
+        "goal": "Change my wallpaper",
+        "steps": [
+            {
+                "step_number": 1,
+                "action_type": "TAP",
+                "label": "Tap Wallpaper",
+                "x": 200,
+                "y": 500,
+                "target_element": "Wallpaper",
+            }
+        ],
+        "ui_nodes": [
+            {
+                "text": "Wallpaper & style",
+                "clickable": True,
+                "center_x": 220,
+                "center_y": 560,
+            }
+        ],
+    }
+    resp = client.post("/v2/refresh-workflow", json=payload)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["needs_update"] is True
+    assert data["updated_steps"][0]["x"] == 220
+    assert data["updated_steps"][0]["y"] == 560

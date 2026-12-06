@@ -3,12 +3,19 @@ package com.taskscheduling.app.accessibility
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import com.taskscheduling.app.MainActivity
+import android.util.Base64
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import com.taskscheduling.app.MainActivity
+import com.taskscheduling.app.v2.V2UiNode
+import java.io.ByteArrayOutputStream
 import com.taskscheduling.app.assistant.TaskNotificationScheduler
 import com.taskscheduling.app.data.repository.TaskPersistenceRepository
 import com.taskscheduling.app.data.repository.TaskRepositoryImpl
@@ -265,5 +272,106 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
 
     fun performHome(): Boolean {
         return performGlobalAction(GLOBAL_ACTION_HOME)
+    }
+
+    /**
+     * Captures the current screen as a compressed JPEG base64 string (Android 11+ / API 30+).
+     */
+    suspend fun takeScreenshotBase64(maxWidth: Int = 720, quality: Int = 75): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val deferred = CompletableDeferred<String?>()
+        val handler = Handler(Looper.getMainLooper())
+        val timeoutRunnable = Runnable {
+            if (deferred.isActive) deferred.complete(null)
+        }
+        handler.postDelayed(timeoutRunnable, 4000L)
+
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        handler.removeCallbacks(timeoutRunnable)
+                        try {
+                            val hwBuffer = screenshot.hardwareBuffer
+                            val colorSpace = screenshot.colorSpace
+                            val wrapped = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
+                            hwBuffer.close()
+                            if (wrapped == null) {
+                                if (deferred.isActive) deferred.complete(null)
+                                return
+                            }
+                            val soft = wrapped.copy(Bitmap.Config.ARGB_8888, false)
+                            wrapped.recycle()
+                            val scaled = if (soft.width > maxWidth) {
+                                val targetH = (soft.height * (maxWidth.toFloat() / soft.width)).toInt().coerceAtLeast(1)
+                                Bitmap.createScaledBitmap(soft, maxWidth, targetH, true).also {
+                                    if (it !== soft) soft.recycle()
+                                }
+                            } else {
+                                soft
+                            }
+                            val out = ByteArrayOutputStream()
+                            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                            scaled.recycle()
+                            val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                            if (deferred.isActive) deferred.complete(encoded)
+                        } catch (_: Exception) {
+                            if (deferred.isActive) deferred.complete(null)
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        handler.removeCallbacks(timeoutRunnable)
+                        if (deferred.isActive) deferred.complete(null)
+                    }
+                }
+            )
+        } catch (_: Exception) {
+            handler.removeCallbacks(timeoutRunnable)
+            if (deferred.isActive) deferred.complete(null)
+        }
+        return deferred.await()
+    }
+
+    /**
+     * Dumps visible interactive/labeled UI nodes and their physical screen coordinates.
+     */
+    fun captureUiNodes(maxNodes: Int = 80): List<V2UiNode> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val results = mutableListOf<V2UiNode>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+
+        while (queue.isNotEmpty() && results.size < maxNodes) {
+            val node = queue.removeFirst()
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val resId = node.viewIdResourceName?.trim().orEmpty()
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+
+            val hasBounds = rect.width() > 0 && rect.height() > 0
+            if (hasBounds && (node.isClickable || node.isScrollable || text.isNotEmpty() || desc.isNotEmpty())) {
+                results.add(
+                    V2UiNode(
+                        text = text,
+                        contentDesc = desc,
+                        resourceId = resId,
+                        className = node.className?.toString().orEmpty(),
+                        clickable = node.isClickable,
+                        scrollable = node.isScrollable,
+                        bounds = listOf(rect.left, rect.top, rect.right, rect.bottom),
+                        centerX = rect.centerX(),
+                        centerY = rect.centerY()
+                    )
+                )
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return results
     }
 }

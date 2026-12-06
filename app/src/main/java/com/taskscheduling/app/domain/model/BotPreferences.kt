@@ -81,7 +81,13 @@ data class BotPreferences(
     val languageMode: LanguageMode = LanguageMode.ENGLISH,
 
     // Android System Floating Mode
-    val persistentFloatingMode: Boolean = true
+    val persistentFloatingMode: Boolean = true,
+
+    // Version 2.0 Server & Hybrid AI Settings
+    val v2ServerUrl: String = "http://192.168.1.100:8000",
+    val v2HybridSttEnabled: Boolean = true,
+    val v2AiAgentEnabled: Boolean = true,
+    val v2ModelMode: String = "local_hybrid"
 ) {
     val size: BotSize get() = botSize
 }
