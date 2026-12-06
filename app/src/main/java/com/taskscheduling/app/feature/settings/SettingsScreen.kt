@@ -43,6 +43,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -54,6 +55,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,7 +71,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.taskscheduling.app.accessibility.TaskSchedulingAccessibilityService
+import com.taskscheduling.app.data.repository.BotSettingsRepository
 import com.taskscheduling.app.data.repository.SettingsRepository
+import com.taskscheduling.app.v2.DeviceContextProvider
+import com.taskscheduling.app.v2.V2ServerClient
+import com.taskscheduling.app.v2.V2ServerDiscovery
 import com.taskscheduling.app.domain.model.AppSettings
 import com.taskscheduling.app.domain.model.ThemeMode
 import com.taskscheduling.app.ui.theme.AccentEmerald
@@ -209,6 +215,121 @@ fun SettingsScreen(
                         onClick = {
                             showOptionsMenu = false
                             showAboutDialog = true
+                        }
+                    )
+                }
+            }
+        }
+
+        // 1b. Dedicated v2.1 Laptop Server Connection Card (Top of Settings)
+        val botRepo = remember { BotSettingsRepository.getInstance(context) }
+        val botPrefs by botRepo.botPreferences.collectAsState()
+        val scope = rememberCoroutineScope()
+        val v2Client = remember { V2ServerClient() }
+        var serverToken by remember(botPrefs.v2ServerToken) { mutableStateOf(botPrefs.v2ServerToken) }
+        var serverUrl by remember(botPrefs.v2ServerUrl) { mutableStateOf(botPrefs.v2ServerUrl) }
+        var serverStatus by remember { mutableStateOf("Tap Test Server or Auto-Find") }
+        var isConnected by remember { mutableStateOf(false) }
+
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "v2.1 Laptop Server",
+                        color = colors.textPrimary,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (isConnected) "CONNECTED" else "DISCONNECTED",
+                        color = if (isConnected) GlassEmerald else colors.textTertiary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedTextField(
+                    value = serverToken,
+                    onValueChange = {
+                        serverToken = it
+                        botRepo.updatePreferences(botPrefs.copy(v2ServerToken = it.trim()))
+                    },
+                    label = { Text("Pairing Token (X-TS-Token)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = serverUrl,
+                    onValueChange = {
+                        serverUrl = it
+                        botRepo.updatePreferences(botPrefs.copy(v2ServerUrl = it.trim()))
+                    },
+                    label = { Text("Server URL (e.g. http://192.168.31.74:8000)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(text = serverStatus, color = colors.textSecondary, fontSize = 11.5.sp)
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Glass3DButton(
+                        text = "Auto-Find",
+                        onClick = {
+                            scope.launch {
+                                serverStatus = "Searching Wi-Fi..."
+                                val res = V2ServerDiscovery.discoverServerUrl(expectedToken = serverToken.trim())
+                                res.fold(
+                                    onSuccess = { url ->
+                                        serverUrl = url
+                                        botRepo.updatePreferences(botPrefs.copy(v2ServerUrl = url, v2ServerToken = serverToken.trim()))
+                                        val dev = DeviceContextProvider.collect(context)
+                                        v2Client.registerDevice(url, dev, serverToken.trim())
+                                        isConnected = true
+                                        serverStatus = "Connected: $url (${dev.model})"
+                                    },
+                                    onFailure = { err ->
+                                        isConnected = false
+                                        serverStatus = "Not found (${err.message ?: "timeout"})"
+                                    }
+                                )
+                            }
+                        }
+                    )
+                    Glass3DButton(
+                        text = "Test Server",
+                        onClick = {
+                            scope.launch {
+                                serverStatus = "Checking..."
+                                val cleanUrl = serverUrl.trim()
+                                val res = v2Client.checkHealth(cleanUrl)
+                                res.fold(
+                                    onSuccess = { info ->
+                                        val dev = DeviceContextProvider.collect(context)
+                                        v2Client.registerDevice(cleanUrl, dev, serverToken.trim())
+                                        isConnected = true
+                                        serverStatus = "Connected (v${info.version} • ${info.modelMode})"
+                                    },
+                                    onFailure = {
+                                        isConnected = false
+                                        serverStatus = "Offline / Unreachable"
+                                    }
+                                )
+                            }
                         }
                     )
                 }

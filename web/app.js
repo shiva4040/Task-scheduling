@@ -80,7 +80,20 @@ const adminGate = document.getElementById("admin-gate");
 const adminUnlocked = document.getElementById("admin-unlocked");
 const adminMsg = document.getElementById("admin-gate-msg");
 
+function unlockAdminIfAuthorized(email) {
+  if ((email || "").trim().toLowerCase() === ADMIN_EMAIL) {
+    localStorage.setItem("ts_admin_email", ADMIN_EMAIL);
+    if (adminSection) adminSection.style.display = "block";
+    if (adminGate) adminGate.style.display = "none";
+    if (adminUnlocked) adminUnlocked.style.display = "block";
+    return true;
+  }
+  return false;
+}
+
 function checkAdminVisibility() {
+  const saved = localStorage.getItem("ts_admin_email");
+  if (unlockAdminIfAuthorized(saved)) return;
   const params = new URLSearchParams(window.location.search);
   if (params.get("admin") === "1" && adminSection) {
     adminSection.style.display = "block";
@@ -93,10 +106,7 @@ document.getElementById("admin-trigger")?.addEventListener("click", () => {
 
 document.getElementById("admin-unlock-btn")?.addEventListener("click", () => {
   const email = (document.getElementById("admin-email-input")?.value || "").trim().toLowerCase();
-  if (email === ADMIN_EMAIL) {
-    if (adminGate) adminGate.style.display = "none";
-    if (adminUnlocked) adminUnlocked.style.display = "block";
-  } else if (adminMsg) {
+  if (!unlockAdminIfAuthorized(email) && adminMsg) {
     adminMsg.textContent = "Access denied. Only shiva19503@gmail.com is authorized.";
     adminMsg.style.color = "#ef4444";
   }
