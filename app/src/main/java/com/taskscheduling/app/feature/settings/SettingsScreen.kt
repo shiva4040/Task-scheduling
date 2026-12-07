@@ -172,6 +172,7 @@ fun SettingsScreen(
         val v2Client = remember { V2ServerClient() }
         var serverToken by remember(botPrefs.v2ServerToken) { mutableStateOf(botPrefs.v2ServerToken) }
         var serverUrl by remember(botPrefs.v2ServerUrl) { mutableStateOf(botPrefs.v2ServerUrl) }
+        var geminiApiKey by remember(botPrefs.geminiApiKey) { mutableStateOf(botPrefs.geminiApiKey) }
         var serverStatus by remember { mutableStateOf("Tap Test Server or Auto-Find") }
         var isConnected by remember { mutableStateOf(false) }
 
@@ -219,6 +220,19 @@ fun SettingsScreen(
                         botRepo.updatePreferences(botPrefs.copy(v2ServerUrl = it.trim()))
                     },
                     label = { Text("Server URL (e.g. http://192.168.31.74:8000)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = geminiApiKey,
+                    onValueChange = {
+                        geminiApiKey = it
+                        botRepo.updatePreferences(botPrefs.copy(geminiApiKey = it.trim(), v2ModelMode = "direct_gemini"))
+                    },
+                    label = { Text("Gemini API Key (Direct Mode - No Server)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

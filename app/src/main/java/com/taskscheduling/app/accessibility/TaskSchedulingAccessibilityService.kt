@@ -75,7 +75,8 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
             serverTokenProvider = { settingsRepo.getPreferences().v2ServerToken },
             modelModeProvider = { settingsRepo.getPreferences().v2ModelMode },
             aiAgentEnabledProvider = { settingsRepo.getPreferences().v2AiAgentEnabled },
-            executionSpeedModeProvider = { settingsRepo.getPreferences().executionSpeedMode }
+            executionSpeedModeProvider = { settingsRepo.getPreferences().executionSpeedMode },
+            geminiApiKeyProvider = { settingsRepo.getPreferences().geminiApiKey }
         )
         com.taskscheduling.app.v2.WorkflowRefreshScheduler.schedule24HourRefresh(this)
 

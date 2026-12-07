@@ -88,7 +88,8 @@ data class BotPreferences(
     val v2ServerToken: String = "",
     val v2HybridSttEnabled: Boolean = true,
     val v2AiAgentEnabled: Boolean = true,
-    val v2ModelMode: String = "local_hybrid",
+    val v2ModelMode: String = "direct_gemini",
+    val geminiApiKey: String = "",
     val executionSpeedMode: ExecutionSpeedMode = ExecutionSpeedMode.SLOW
 ) {
     val size: BotSize get() = botSize

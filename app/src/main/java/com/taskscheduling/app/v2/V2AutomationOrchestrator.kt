@@ -129,8 +129,15 @@ class V2AutomationOrchestrator(
     private val modelModeProvider: () -> String = { "local_hybrid" },
     private val aiAgentEnabledProvider: () -> Boolean = { true },
     private val executionSpeedModeProvider: () -> ExecutionSpeedMode = { ExecutionSpeedMode.SLOW },
+    private val geminiApiKeyProvider: () -> String = { "" },
+    private val directGeminiClient: DirectGeminiClient = DirectGeminiClient(),
     private val confirmationProvider: (suspend (String) -> Boolean)? = null
 ) {
+
+    private fun isDirectGeminiMode(): Boolean {
+        val mode = modelModeProvider().lowercase()
+        return mode == "direct_gemini" || mode == "online_gemini_direct"
+    }
 
     suspend fun executeGoal(
         goal: String,
@@ -160,16 +167,27 @@ class V2AutomationOrchestrator(
                     V2StepHistoryItem(idx + 1, s.actionType.name, s.label, s.startX, s.startY, s.targetElement)
                 }
 
-                val verifyResult = serverClient.verifyAction(
-                    serverUrl = serverUrlProvider(),
-                    goal = goal,
-                    executedSteps = history,
-                    screenshotBase64 = finalScreenshot,
-                    uiNodes = finalNodes,
-                    deviceContext = deviceCtx,
-                    preferredMode = modelModeProvider(),
-                    apiToken = serverTokenProvider()
-                ).getOrNull()
+                val verifyResult = if (isDirectGeminiMode()) {
+                    directGeminiClient.verifyAction(
+                        goal = goal,
+                        executedSteps = history,
+                        screenshotBase64 = finalScreenshot,
+                        uiNodes = finalNodes,
+                        deviceContext = deviceCtx,
+                        apiKey = geminiApiKeyProvider()
+                    ).getOrNull()
+                } else {
+                    serverClient.verifyAction(
+                        serverUrl = serverUrlProvider(),
+                        goal = goal,
+                        executedSteps = history,
+                        screenshotBase64 = finalScreenshot,
+                        uiNodes = finalNodes,
+                        deviceContext = deviceCtx,
+                        preferredMode = modelModeProvider(),
+                        apiToken = serverTokenProvider()
+                    ).getOrNull()
+                }
 
                 if (verifyResult != null && !verifyResult.verified && verifyResult.shouldRevise) {
                     onStatusUpdate?.invoke("Unexpected screen detected; revising steps with AI...")
@@ -227,6 +245,18 @@ class V2AutomationOrchestrator(
         val history = mutableListOf<V2StepHistoryItem>()
         val speedMode = executionSpeedModeProvider()
 
+        // Direct Gemini API + Accessibility closed-loop (no local server required)
+        if (isDirectGeminiMode()) {
+            return runDirectGeminiDiscoveryLoop(
+                goal = goal,
+                maxSteps = maxSteps,
+                existingWorkflowId = existingWorkflowId,
+                deviceCtx = deviceCtx,
+                speedMode = speedMode,
+                onStatusUpdate = onStatusUpdate
+            )
+        }
+
         // 1. Fetch complete structured API plan first (Gemini / OpenAI / Hybrid)
         val apiPlan = serverClient.planWorkflow(
             serverUrl = serverUrlProvider(),
@@ -237,6 +267,17 @@ class V2AutomationOrchestrator(
             maxSteps = maxSteps,
             apiToken = serverTokenProvider()
         ).getOrNull()
+
+        if (apiPlan != null && apiPlan.isConversational && !apiPlan.chatReply.isNullOrBlank()) {
+            return V2ExecutionResult(
+                success = true,
+                usedCachedWorkflow = false,
+                verifiedAtEnd = true,
+                revisedWorkflow = false,
+                stepsExecuted = 0,
+                message = apiPlan.chatReply
+            )
+        }
 
         if (apiPlan != null && apiPlan.steps.isNotEmpty()) {
             // Show ONLY the API-returned steps first in popup & chat
@@ -303,17 +344,54 @@ class V2AutomationOrchestrator(
                         continue
                     }
                 }
-                val nodes = if (actionType != ActionType.HOME && actionType != ActionType.BACK && actionType != ActionType.WAIT) {
+                var nodes = if (actionType != ActionType.HOME && actionType != ActionType.BACK && actionType != ActionType.WAIT) {
                     deviceDriver.captureUiNodes()
                 } else emptyList()
 
-                val matchedNode = if (!targetName.isNullOrBlank()) {
-                    val q = targetName.lowercase()
-                    nodes.firstOrNull { n ->
+                fun matchTarget(list: List<V2UiNode>, name: String?): V2UiNode? {
+                    if (name.isNullOrBlank()) return null
+                    val q = name.lowercase()
+                    return list.firstOrNull { n ->
                         val c = "${n.text} ${n.contentDesc} ${n.resourceId}".lowercase()
-                        c == q || c.contains(q) || q.contains(c.trim())
+                        c == q || c.contains(q) || (c.trim().length >= 3 && q.contains(c.trim()))
                     }
-                } else null
+                }
+
+                var matchedNode = matchTarget(nodes, targetName)
+                if (matchedNode == null && !targetName.isNullOrBlank() && actionType in listOf(ActionType.TAP, ActionType.DOUBLE_TAP, ActionType.LONG_PRESS)) {
+                    // Scroll incrementally (left-biased x works on both split-pane tablets and phones) to find off-screen items
+                    val scrollX = (deviceCtx.screenWidth * 0.22f).toInt().coerceAtLeast(100)
+                    val scrollStartY = (deviceCtx.screenHeight * 0.72f).toInt()
+                    val scrollEndY = (deviceCtx.screenHeight * 0.28f).toInt()
+                    for (attempt in 1..4) {
+                        val scrollStep = WorkflowStep(
+                            id = UUID.randomUUID().toString(),
+                            order = planned.stepNumber,
+                            type = ActionType.SWIPE_UP,
+                            startX = scrollX,
+                            startY = scrollStartY,
+                            endX = scrollX,
+                            endY = scrollEndY,
+                            duration = speedMode.swipeDurationMs,
+                            waitAfter = 400L,
+                            description = "Scroll to locate $targetName (attempt $attempt)",
+                            stepNumber = planned.stepNumber,
+                            label = "Scroll for $targetName",
+                            actionType = ActionType.SWIPE_UP,
+                            coordinate = CoordinateAction(scrollX, scrollStartY, scrollX, scrollEndY),
+                            durationMs = speedMode.swipeDurationMs,
+                            isVerified = true
+                        )
+                        deviceDriver.executeStep(scrollStep)
+                        delay(450L)
+                        nodes = deviceDriver.captureUiNodes()
+                        matchedNode = matchTarget(nodes, targetName)
+                        if (matchedNode != null) {
+                            recordedSteps.add(scrollStep)
+                            break
+                        }
+                    }
+                }
 
                 var execX = matchedNode?.centerX ?: planned.x
                 var execY = matchedNode?.centerY ?: planned.y
@@ -721,17 +799,226 @@ class V2AutomationOrchestrator(
         )
     }
 
+    private suspend fun runDirectGeminiDiscoveryLoop(
+        goal: String,
+        maxSteps: Int,
+        existingWorkflowId: String?,
+        deviceCtx: DeviceContextInfo,
+        speedMode: ExecutionSpeedMode,
+        onStatusUpdate: ((String) -> Unit)?
+    ): V2ExecutionResult {
+        val apiKey = geminiApiKeyProvider()
+        if (apiKey.isBlank()) {
+            return V2ExecutionResult(
+                success = false,
+                usedCachedWorkflow = false,
+                verifiedAtEnd = false,
+                revisedWorkflow = existingWorkflowId != null,
+                stepsExecuted = 0,
+                message = "Gemini API key is not configured."
+            )
+        }
+
+        val recordedSteps = mutableListOf<WorkflowStep>()
+        val history = mutableListOf<V2StepHistoryItem>()
+
+        onStatusUpdate?.invoke("Gemini API + Accessibility: returning to Home screen...")
+        deviceDriver.performHome()
+        val homeStep = WorkflowStep(
+            id = UUID.randomUUID().toString(),
+            order = 1,
+            type = ActionType.HOME,
+            description = "Go to Home Screen",
+            stepNumber = 1,
+            label = "Go to Home Screen",
+            actionType = ActionType.HOME,
+            isVerified = true
+        )
+        recordedSteps.add(homeStep)
+        history.add(V2StepHistoryItem(1, ActionType.HOME.name, homeStep.label, 0, 0, null))
+        delay(450L)
+
+        var repeatCount = 0
+        var lastSignature = ""
+
+        for (stepIdx in 2..(maxSteps + 1)) {
+            onStatusUpdate?.invoke("Gemini API analyzing screenshot & UI tree (Step $stepIdx)...")
+            val nodes = deviceDriver.captureUiNodes()
+            val screenshot = deviceDriver.captureScreenshotBase64()
+
+            val plannedResult = directGeminiClient.planNextStep(
+                goal = goal,
+                screenshotBase64 = screenshot,
+                uiNodes = nodes,
+                deviceContext = deviceCtx,
+                history = history,
+                stepIndex = stepIdx,
+                maxSteps = maxSteps,
+                executionMode = speedMode.name.lowercase(),
+                apiKey = apiKey
+            )
+
+            val planned = plannedResult.getOrElse { err ->
+                return V2ExecutionResult(
+                    success = false,
+                    usedCachedWorkflow = false,
+                    verifiedAtEnd = false,
+                    revisedWorkflow = existingWorkflowId != null,
+                    stepsExecuted = recordedSteps.size,
+                    message = "Gemini API error: ${err.message}"
+                )
+            }
+
+            if (planned.isDone || planned.actionType == "DONE") {
+                onStatusUpdate?.invoke("Gemini API confirmed goal complete.")
+                break
+            }
+
+            if (planned.requiresConfirmation && confirmationProvider != null) {
+                val approved = confirmationProvider.invoke("Confirm action: ${planned.label}")
+                if (!approved) {
+                    return V2ExecutionResult(
+                        success = false,
+                        usedCachedWorkflow = false,
+                        verifiedAtEnd = false,
+                        revisedWorkflow = existingWorkflowId != null,
+                        stepsExecuted = recordedSteps.size,
+                        message = "Action cancelled by user confirmation check."
+                    )
+                }
+            }
+
+            val signature = "${planned.actionType}:${planned.x}:${planned.y}:${planned.targetElement}"
+            if (signature == lastSignature) {
+                repeatCount++
+                if (repeatCount >= 2) {
+                    onStatusUpdate?.invoke("Detected repeated step; stopping loop safely.")
+                    break
+                }
+            } else {
+                repeatCount = 0
+                lastSignature = signature
+            }
+
+            val actionType = mapActionType(planned.actionType)
+            val effectiveDurationMs = maxOf(
+                planned.durationMs,
+                when (actionType) {
+                    ActionType.LONG_PRESS -> speedMode.longPressDurationMs
+                    ActionType.PINCH_IN, ActionType.PINCH_OUT -> speedMode.pinchDurationMs
+                    ActionType.SWIPE, ActionType.SWIPE_UP, ActionType.SWIPE_DOWN, ActionType.SWIPE_LEFT, ActionType.SWIPE_RIGHT, ActionType.SCROLL -> speedMode.swipeDurationMs
+                    else -> planned.durationMs
+                }
+            )
+            val step = WorkflowStep(
+                id = UUID.randomUUID().toString(),
+                order = stepIdx,
+                type = actionType,
+                startX = planned.x,
+                startY = planned.y,
+                endX = planned.endX,
+                endY = planned.endY,
+                duration = effectiveDurationMs,
+                waitAfter = maxOf(planned.waitAfterMs, speedMode.stepDelayMs),
+                description = planned.label.ifBlank { planned.explanation },
+                stepNumber = stepIdx,
+                label = planned.label.ifBlank { "${actionType.label} Step $stepIdx" },
+                actionType = actionType,
+                coordinate = CoordinateAction(planned.x, planned.y, planned.endX, planned.endY),
+                durationMs = effectiveDurationMs,
+                explanation = planned.explanation,
+                targetScreen = planned.expectedScreen.ifBlank { null },
+                targetElement = planned.targetElement,
+                textInput = planned.textInput,
+                waitDurationMs = maxOf(planned.waitAfterMs, speedMode.stepDelayMs),
+                expectedScreenState = planned.verificationCondition.ifBlank { null },
+                isVerified = true
+            )
+
+            val taps = planned.tapCount.coerceIn(1, 5)
+            onStatusUpdate?.invoke("Executing via Accessibility: ${step.label}")
+            repeat(taps) {
+                deviceDriver.executeStep(step)
+                if (taps > 1) delay(120L)
+            }
+            recordedSteps.add(step)
+            history.add(
+                V2StepHistoryItem(
+                    stepNumber = stepIdx,
+                    actionType = actionType.name,
+                    label = step.label,
+                    x = step.startX,
+                    y = step.startY,
+                    targetElement = step.targetElement
+                )
+            )
+            delay(maxOf(planned.waitAfterMs, speedMode.transitionWaitMs).coerceIn(300L, 3000L))
+        }
+
+        val finalScreenshot = deviceDriver.captureScreenshotBase64()
+        val finalNodes = deviceDriver.captureUiNodes()
+        val verifyResult = directGeminiClient.verifyAction(
+            goal = goal,
+            executedSteps = history,
+            screenshotBase64 = finalScreenshot,
+            uiNodes = finalNodes,
+            deviceContext = deviceCtx,
+            apiKey = apiKey
+        ).getOrNull()
+
+        var savedId: String? = null
+        if (recordedSteps.isNotEmpty()) {
+            val wf = Workflow(
+                id = existingWorkflowId ?: UUID.randomUUID().toString(),
+                name = goal.trim().take(60),
+                description = "Direct Gemini API + Accessibility (${deviceCtx.uiSkin})",
+                status = WorkflowStatus.CALIBRATED,
+                deviceProfile = DeviceProfile(
+                    manufacturer = deviceCtx.manufacturer,
+                    model = deviceCtx.model,
+                    androidVersion = deviceCtx.androidVersion,
+                    apiLevel = deviceCtx.apiLevel,
+                    screenWidth = deviceCtx.screenWidth,
+                    screenHeight = deviceCtx.screenHeight,
+                    density = deviceCtx.density,
+                    orientation = deviceCtx.orientation
+                ),
+                steps = recordedSteps,
+                schemaVersion = 2
+            )
+            persistenceRepository.saveWorkflow(wf)
+            savedId = wf.id
+        }
+
+        val verifiedOk = verifyResult?.verified ?: recordedSteps.isNotEmpty()
+        val verifyMsg = verifyResult?.reason?.ifBlank { null }
+            ?: "Completed ${recordedSteps.size} steps directly via Gemini API"
+
+        return V2ExecutionResult(
+            success = verifiedOk,
+            usedCachedWorkflow = false,
+            verifiedAtEnd = verifiedOk,
+            revisedWorkflow = existingWorkflowId != null,
+            stepsExecuted = recordedSteps.size,
+            workflowId = savedId,
+            message = verifyMsg
+        )
+    }
+
     fun findMatchingCachedWorkflow(goal: String): Workflow? {
         val normGoal = normalize(goal)
         if (normGoal.isBlank()) return null
         val all = persistenceRepository.getAllWorkflows()
             .filter { it.status == WorkflowStatus.CALIBRATED && it.steps.isNotEmpty() }
 
-        // Exact normalized name match first, then substring/keyword overlap
+        // Exact normalized name match first, then whole-word/phrase overlap (skip tiny <4-char names)
         return all.firstOrNull { normalize(it.name) == normGoal }
             ?: all.firstOrNull {
                 val n = normalize(it.name)
-                n.isNotBlank() && (normGoal.contains(n) || n.contains(normGoal))
+                n.length >= 4 && (
+                    Regex("\\b${Regex.escape(n)}\\b").containsMatchIn(normGoal) ||
+                        (normGoal.length >= 4 && Regex("\\b${Regex.escape(normGoal)}\\b").containsMatchIn(n))
+                )
             }
     }
 

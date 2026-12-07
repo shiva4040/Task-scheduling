@@ -62,6 +62,7 @@ class BotSettingsRepository(context: Context) {
             putBoolean(KEY_V2_HYBRID_STT, preferences.v2HybridSttEnabled)
             putBoolean(KEY_V2_AI_AGENT, preferences.v2AiAgentEnabled)
             putString(KEY_V2_MODEL_MODE, preferences.v2ModelMode)
+            putString(KEY_GEMINI_API_KEY, preferences.geminiApiKey)
             apply()
         }
         _botPreferences.value = preferences
@@ -143,7 +144,8 @@ class BotSettingsRepository(context: Context) {
             v2ServerToken = prefs.getString(KEY_V2_SERVER_TOKEN, "") ?: "",
             v2HybridSttEnabled = prefs.getBoolean(KEY_V2_HYBRID_STT, true),
             v2AiAgentEnabled = prefs.getBoolean(KEY_V2_AI_AGENT, true),
-            v2ModelMode = prefs.getString(KEY_V2_MODEL_MODE, "local_hybrid") ?: "local_hybrid"
+            v2ModelMode = prefs.getString(KEY_V2_MODEL_MODE, "direct_gemini") ?: "direct_gemini",
+            geminiApiKey = prefs.getString(KEY_GEMINI_API_KEY, "") ?: ""
         )
     }
 
@@ -174,6 +176,7 @@ class BotSettingsRepository(context: Context) {
         private const val KEY_V2_HYBRID_STT = "v2_hybrid_stt"
         private const val KEY_V2_AI_AGENT = "v2_ai_agent"
         private const val KEY_V2_MODEL_MODE = "v2_model_mode"
+        private const val KEY_GEMINI_API_KEY = "gemini_api_key"
 
         @Volatile
         private var instance: BotSettingsRepository? = null

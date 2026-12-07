@@ -148,6 +148,10 @@ class BotSettingsViewModel(
         updatePreferences(preferences.value.copy(v2ModelMode = mode))
     }
 
+    fun setGeminiApiKey(key: String) {
+        updatePreferences(preferences.value.copy(geminiApiKey = key.trim()))
+    }
+
     fun autoDiscoverV2Server() {
         viewModelScope.launch {
             _v2ServerStatus.value = "Searching LAN..."
