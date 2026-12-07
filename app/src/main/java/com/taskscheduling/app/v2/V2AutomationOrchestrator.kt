@@ -834,10 +834,27 @@ class V2AutomationOrchestrator(
         val recordedSteps = mutableListOf<WorkflowStep>()
         val history = mutableListOf<V2StepHistoryItem>()
 
+        // Hardcoded Rule 1: Always go to Home Screen first before swiping/searching for the app
+        onStatusUpdate?.invoke("Gemini API + Accessibility: returning to Home screen...")
+        deviceDriver.performHome()
+        val homeStep = WorkflowStep(
+            id = UUID.randomUUID().toString(),
+            order = 1,
+            type = ActionType.HOME,
+            description = "Go to Home Screen (Hardcoded Base Rule)",
+            stepNumber = 1,
+            label = "Go to Home Screen",
+            actionType = ActionType.HOME,
+            isVerified = true
+        )
+        recordedSteps.add(homeStep)
+        history.add(V2StepHistoryItem(1, ActionType.HOME.name, homeStep.label, 0, 0, null))
+        delay(450L)
+
         var repeatCount = 0
         var lastSignature = ""
 
-        for (stepIdx in 1..maxSteps) {
+        for (stepIdx in 2..(maxSteps + 1)) {
             onStatusUpdate?.invoke("Gemini API analyzing screenshot & UI tree (Step $stepIdx)...")
             val nodes = deviceDriver.captureUiNodes()
             val screenshot = deviceDriver.captureScreenshotBase64()
