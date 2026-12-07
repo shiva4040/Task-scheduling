@@ -43,8 +43,8 @@ jobs:
       - name: Publish Latest Release APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.2.15
-          name: Task Scheduling v2.2.15
+          tag_name: v2.2.16
+          name: Task Scheduling v2.2.16
           files: app/build/outputs/apk/debug/TaskScheduling.apk
           prerelease: false
           make_latest: true

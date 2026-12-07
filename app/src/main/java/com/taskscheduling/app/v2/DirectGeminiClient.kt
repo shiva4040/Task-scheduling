@@ -116,6 +116,9 @@ class DirectGeminiClient(
         val candidates = (listOf(primaryModel) + FALLBACK_MODELS).distinct()
         var lastError: Throwable? = null
         for ((index, candidate) in candidates.withIndex()) {
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("Gemini request cancelled")
+            }
             try {
                 return callGeminiJson(apiKey, candidate, prompt, screenshotBase64) to candidate
             } catch (e: RetryableGeminiException) {

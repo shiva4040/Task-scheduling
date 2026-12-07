@@ -780,13 +780,16 @@ class OfflineAssistantController(
         goal: String,
         executor: suspend (String, (String) -> Unit) -> com.taskscheduling.app.v2.V2ExecutionResult
     ) {
-        coroutineScope.launch {
+        executionJob?.cancel()
+        executionJob = coroutineScope.launch {
             setUiState(AssistantUiState.Processing("Planning: $goal"))
             val result = try {
                 executor(goal) { stepMsg ->
                     addChatMessage(isUser = false, text = stepMsg)
                     setUiState(AssistantUiState.Processing(stepMsg))
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 addChatMessage(isUser = false, text = "Error: ${e.message ?: "Execution failed"}")
                 setUiState(AssistantUiState.Error(e.message ?: "v2 execution failed"))
