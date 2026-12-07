@@ -627,8 +627,10 @@ class OfflineAssistantController(
                     "I don't know how to do that yet."
                 }
                 if (isGreeting) {
+                    addChatMessage(isUser = false, text = msg)
                     setUiState(AssistantUiState.Speaking(msg))
                 } else {
+                    addChatMessage(isUser = false, text = msg)
                     setUiState(AssistantUiState.Error(msg))
                 }
                 if (isContinuousListening) {

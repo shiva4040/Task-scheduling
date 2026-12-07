@@ -18,6 +18,26 @@ class DirectGeminiClient(
     private val defaultModel: String = DEFAULT_GEMINI_MODEL
 ) {
 
+    suspend fun testConnection(
+        apiKey: String,
+        model: String = defaultModel
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(apiKey.isNotBlank()) { "Gemini API key is empty" }
+            val startMs = System.currentTimeMillis()
+            val targetModel = model.ifBlank { defaultModel }
+            val json = callGeminiJson(
+                apiKey = apiKey.trim(),
+                model = targetModel,
+                prompt = """Reply with JSON: {"status":"ok","reply":"Gemini API connected"}""",
+                screenshotBase64 = null
+            )
+            val latencyMs = System.currentTimeMillis() - startMs
+            val status = json.optString("status", "ok")
+            "Connected ($targetModel • $status • ${latencyMs}ms)"
+        }
+    }
+
     suspend fun planNextStep(
         goal: String,
         screenshotBase64: String?,
