@@ -1,6 +1,7 @@
 package com.taskscheduling.app.v2
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -392,7 +393,7 @@ class V2ServerClient(
         }
     }
 
-    private fun postJson(endpoint: String, payload: JSONObject, apiToken: String = ""): JSONObject {
+    private suspend fun postJson(endpoint: String, payload: JSONObject, apiToken: String = ""): JSONObject {
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
@@ -401,12 +402,19 @@ class V2ServerClient(
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             if (apiToken.isNotBlank()) setRequestProperty("X-TS-Token", apiToken.trim())
         }
-        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-        val code = conn.responseCode
-        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader()?.readText().orEmpty()
-        conn.disconnect()
-        if (code !in 200..299) error("Server HTTP $code: $body")
-        return JSONObject(body)
+        val handle = kotlin.coroutines.coroutineContext.job.invokeOnCompletion {
+            runCatching { conn.disconnect() }
+        }
+        try {
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.readText().orEmpty()
+            if (code !in 200..299) error("Server HTTP $code: $body")
+            return JSONObject(body)
+        } finally {
+            handle.dispose()
+            conn.disconnect()
+        }
     }
 }

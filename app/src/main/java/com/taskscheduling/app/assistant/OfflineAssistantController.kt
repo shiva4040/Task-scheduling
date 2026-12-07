@@ -204,6 +204,32 @@ class OfflineAssistantController(
     // Version 2.1 AI Automation hook for dynamic step-by-step discovery & replay
     var v2GoalExecutor: (suspend (goal: String, onStep: (String) -> Unit) -> com.taskscheduling.app.v2.V2ExecutionResult)? = null
 
+    // Unified Assistant Core (State Machine, Typed Event Bus, Conversation Manager, Intent Router, Two-Stage Response, Observability)
+    val stateMachine = com.taskscheduling.app.assistant.unified.AssistantStateMachine()
+    val eventBus = com.taskscheduling.app.assistant.unified.AssistantEventBus()
+    val conversationManager = com.taskscheduling.app.assistant.unified.ConversationManager()
+    val intentRouter = com.taskscheduling.app.assistant.unified.UnifiedIntentRouter(conversationManager)
+    var responseGenerator = com.taskscheduling.app.assistant.unified.TwoStageResponseGenerator()
+    val observability = com.taskscheduling.app.assistant.unified.ExecutionObservability()
+    var speechOutputManager: com.taskscheduling.app.voice.SpeechOutputManager? = null
+    var unifiedChatResponder: (suspend (query: String, history: List<com.taskscheduling.app.assistant.unified.ConversationTurn>) -> Result<String>)? = null
+
+    @Volatile
+    var activeTaskId: String? = null
+        private set
+
+    fun cancelActiveTask(reason: String = "User cancelled") {
+        val tid = activeTaskId ?: "global"
+        eventBus.markTaskCancelled(tid)
+        eventBus.emit(tid, com.taskscheduling.app.assistant.unified.AssistantEventType.TASK_CANCELLED, mapOf("reason" to reason))
+        stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.CANCELLING, tid, reason)
+        executionJob?.cancel()
+        automationEngine.stop()
+        speechOutputManager?.stop()
+        observability.finishTrace(tid, com.taskscheduling.app.assistant.unified.ExecutionStatus.CANCELLED)
+        stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.IDLE, tid, "Cancelled cleanly")
+    }
+
     // Continuous listening lifecycle controls
     var isContinuousListening: Boolean = false
     var autoResumeDelayMs: Long = 1200L
@@ -594,6 +620,41 @@ class OfflineAssistantController(
                 pendingAction = null
                 confirmationGranted = false
                 val isGreeting = LocalCommandResolver.isGreeting(trimmed)
+                val taskId = java.util.UUID.randomUUID().toString()
+                activeTaskId = taskId
+                eventBus.startNewTask(taskId)
+                stateMachine.beginTask(taskId)
+                observability.startTrace(taskId, trimmed)
+                conversationManager.recordUserTurn(trimmed, taskId)
+                eventBus.emit(taskId, com.taskscheduling.app.assistant.unified.AssistantEventType.COMMAND_RECEIVED, mapOf("text" to trimmed))
+                stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.UNDERSTANDING, taskId, "Routing command")
+
+                val routed = intentRouter.route(trimmed, awaitingConfirmation = false)
+                eventBus.emit(taskId, com.taskscheduling.app.assistant.unified.AssistantEventType.INTENT_ROUTED, mapOf("intent" to routed.intent.name))
+
+                if (routed.intent == com.taskscheduling.app.assistant.unified.IntentCategory.CANCEL_ACTION) {
+                    cancelActiveTask("Voice/text cancel command")
+                    setUiState(AssistantUiState.Cancelled("Cancelled."))
+                    return
+                }
+
+                if (routed.intent == com.taskscheduling.app.assistant.unified.IntentCategory.CLARIFICATION || routed.needsClarification) {
+                    val prompt = routed.clarificationPrompt ?: "Could you clarify what you want me to do?"
+                    addChatMessage(isUser = false, text = prompt)
+                    conversationManager.recordAssistantTurn(prompt, taskId)
+                    stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.RESPONDING, taskId, "Clarification")
+                    setUiState(AssistantUiState.Speaking(prompt))
+                    stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.IDLE, taskId, "Waiting for clarification")
+                    return
+                }
+
+                if (routed.intent == com.taskscheduling.app.assistant.unified.IntentCategory.NORMAL_CHAT && !isGreeting &&
+                    (unifiedChatResponder != null || v2GoalExecutor != null)
+                ) {
+                    runUnifiedChatOnly(taskId, routed.chatQuery ?: trimmed, routed.language)
+                    return
+                }
+
                 val openAppMatch = Regex("^(?:open|launch|start)\\s+(?:the\\s+)?(.+?)(?:\\s+app)?$", RegexOption.IGNORE_CASE).find(trimmed)
                 if (openAppMatch != null) {
                     val appQuery = openAppMatch.groupValues[1].trim()
@@ -609,16 +670,21 @@ class OfflineAssistantController(
                     )
                     val svc = com.taskscheduling.app.accessibility.TaskSchedulingAccessibilityService.instance
                     if (!isSubScreenQuery && svc != null && svc.launchInstalledAppByName(appQuery)) {
-                        addChatMessage(isUser = false, text = "Opened $appQuery via command.")
+                        val msg = "Opened $appQuery via command."
+                        addChatMessage(isUser = false, text = msg)
+                        conversationManager.recordAssistantTurn(msg, taskId)
+                        observability.finishTrace(taskId, com.taskscheduling.app.assistant.unified.ExecutionStatus.VERIFIED_SUCCESS)
+                        stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.IDLE, taskId, "App launched")
                         setUiState(AssistantUiState.TaskActionCompleted("Opened $appQuery."))
                         return
                     }
                 }
                 val v2Exec = v2GoalExecutor
                 if (!isGreeting && v2Exec != null && !trimmed.contains("tasks", ignoreCase = true) && !trimmed.contains("task", ignoreCase = true)) {
-                    runV2GoalWithLiveChat(trimmed, v2Exec)
+                    runV2GoalWithLiveChat(routed.actionRequest ?: trimmed, v2Exec, taskId, routed)
                     return
                 }
+                stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.IDLE, taskId, "Greeting/fallback")
                 val msg = if (isGreeting) {
                     "Hello! How can I help you today?"
                 } else if (trimmed.contains("tasks", ignoreCase = true) || trimmed.contains("task", ignoreCase = true)) {
@@ -776,45 +842,130 @@ class OfflineAssistantController(
         }
     }
 
-    private fun runV2GoalWithLiveChat(
-        goal: String,
-        executor: suspend (String, (String) -> Unit) -> com.taskscheduling.app.v2.V2ExecutionResult
-    ) {
+    private fun runUnifiedChatOnly(taskId: String, query: String, language: String) {
         executionJob?.cancel()
         executionJob = coroutineScope.launch {
+            stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.RESPONDING, taskId, "Normal chat")
+            val t0 = System.currentTimeMillis()
+            val reply = unifiedChatResponder?.invoke(query, conversationManager.turns)?.getOrNull()?.trim()
+                ?: "I can answer that once an AI model or server is connected."
+            observability.recordStageLatency(taskId, "chat_response", System.currentTimeMillis() - t0)
+            if (!eventBus.isTaskValid(taskId)) return@launch
+            addChatMessage(isUser = false, text = reply)
+            conversationManager.recordAssistantTurn(reply, taskId)
+            speechOutputManager?.speak(reply, languageHint = language, queue = false)
+            observability.finishTrace(taskId, com.taskscheduling.app.assistant.unified.ExecutionStatus.VERIFIED_SUCCESS)
+            stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.IDLE, taskId, "Chat complete")
+            setUiState(AssistantUiState.Speaking(reply))
+        }
+    }
+
+    private fun runV2GoalWithLiveChat(
+        goal: String,
+        executor: suspend (String, (String) -> Unit) -> com.taskscheduling.app.v2.V2ExecutionResult,
+        taskId: String = java.util.UUID.randomUUID().toString(),
+        routedIntent: com.taskscheduling.app.assistant.unified.RoutedIntent? = null
+    ) {
+        executionJob?.cancel()
+        activeTaskId = taskId
+        eventBus.startNewTask(taskId)
+        stateMachine.beginTask(taskId)
+        executionJob = coroutineScope.launch {
+            val lang = routedIntent?.language ?: intentRouter.detectLanguage(goal)
+            val intentObj = routedIntent ?: intentRouter.route(goal)
+
+            stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.ACKNOWLEDGING, taskId, "Stage 1 Ack")
+            val ack = responseGenerator.generateAcknowledgement(taskId, goal, intentObj)
+            if (!ack.isNullOrBlank()) {
+                eventBus.emit(taskId, com.taskscheduling.app.assistant.unified.AssistantEventType.ACKNOWLEDGEMENT_GENERATED, mapOf("text" to ack))
+                addChatMessage(isUser = false, text = ack)
+                conversationManager.recordAssistantTurn(ack, taskId)
+                speechOutputManager?.speak(ack, languageHint = lang, queue = false)
+            }
+
+            stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.PLANNING, taskId, "Planning goal")
             setUiState(AssistantUiState.Processing("Planning: $goal"))
+            val execStartMs = System.currentTimeMillis()
             val result = try {
+                stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.EXECUTING, taskId, "Running executor")
                 executor(goal) { stepMsg ->
-                    addChatMessage(isUser = false, text = stepMsg)
-                    setUiState(AssistantUiState.Processing(stepMsg))
+                    if (eventBus.isTaskValid(taskId)) {
+                        addChatMessage(isUser = false, text = stepMsg)
+                        setUiState(AssistantUiState.Processing(stepMsg))
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
+                observability.finishTrace(taskId, com.taskscheduling.app.assistant.unified.ExecutionStatus.CANCELLED)
+                stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.CANCELLING, taskId, "Coroutine cancelled")
+                stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.IDLE, taskId, "Cancelled")
                 throw e
             } catch (e: Exception) {
-                addChatMessage(isUser = false, text = "Error: ${e.message ?: "Execution failed"}")
-                setUiState(AssistantUiState.Error(e.message ?: "v2 execution failed"))
+                val failResult = com.taskscheduling.app.assistant.unified.StructuredExecutionResult(
+                    taskId = taskId,
+                    status = com.taskscheduling.app.assistant.unified.ExecutionStatus.FAILED,
+                    goal = goal,
+                    stepsTaken = 0,
+                    failureReason = e.message ?: "Execution failed"
+                )
+                val comp = responseGenerator.generateCompletion(failResult, lang) ?: (e.message ?: "Execution failed")
+                addChatMessage(isUser = false, text = comp)
+                observability.finishTrace(taskId, com.taskscheduling.app.assistant.unified.ExecutionStatus.FAILED)
+                stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.ERROR, taskId, failResult.failureReason ?: "Error")
+                setUiState(AssistantUiState.Error(comp))
                 return@launch
             }
 
-            if (result.success) {
-                if (result.stepsExecuted == 0 && !result.usedCachedWorkflow && result.verifiedAtEnd) {
-                    addChatMessage(isUser = false, text = result.message)
-                    setUiState(AssistantUiState.Speaking(result.message))
-                } else {
-                    val summary = "${result.message} (${result.stepsExecuted} steps)"
-                    addChatMessage(isUser = false, text = "Done: $summary")
-                    setUiState(
-                        AssistantUiState.Completed(
-                            workflowName = goal,
-                            completedSteps = result.stepsExecuted,
-                            totalSteps = result.stepsExecuted,
-                            message = summary
-                        )
-                    )
+            if (!eventBus.isTaskValid(taskId)) return@launch
+            observability.recordStageLatency(taskId, "execution", System.currentTimeMillis() - execStartMs)
+            stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.VERIFYING, taskId, "Checking result")
+
+            val execStatus = when {
+                result.success && result.verifiedAtEnd -> com.taskscheduling.app.assistant.unified.ExecutionStatus.VERIFIED_SUCCESS
+                result.success && !result.verifiedAtEnd -> com.taskscheduling.app.assistant.unified.ExecutionStatus.PARTIAL
+                result.message.contains("cancel", ignoreCase = true) -> com.taskscheduling.app.assistant.unified.ExecutionStatus.CANCELLED
+                result.message.contains("timeout", ignoreCase = true) -> com.taskscheduling.app.assistant.unified.ExecutionStatus.TIMEOUT
+                else -> com.taskscheduling.app.assistant.unified.ExecutionStatus.FAILED
+            }
+
+            val structuredResult = com.taskscheduling.app.assistant.unified.StructuredExecutionResult(
+                taskId = taskId,
+                status = execStatus,
+                goal = goal,
+                stepsTaken = result.stepsExecuted,
+                finalScreenSummary = result.message,
+                failureReason = if (execStatus == com.taskscheduling.app.assistant.unified.ExecutionStatus.VERIFIED_SUCCESS) null else result.message
+            )
+
+            stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.RESPONDING, taskId, "Stage 2 Completion")
+            val completionText = responseGenerator.generateCompletion(structuredResult, lang) ?: result.message
+            eventBus.emit(taskId, com.taskscheduling.app.assistant.unified.AssistantEventType.COMPLETION_GENERATED, mapOf("status" to execStatus.name))
+            addChatMessage(isUser = false, text = completionText)
+            conversationManager.recordAssistantTurn(completionText, taskId)
+            speechOutputManager?.speak(completionText, languageHint = lang, queue = true)
+
+            if (intentObj.intent == com.taskscheduling.app.assistant.unified.IntentCategory.MIXED_REQUEST && !intentObj.chatQuery.isNullOrBlank()) {
+                val chatAns = unifiedChatResponder?.invoke(intentObj.chatQuery, conversationManager.turns)?.getOrNull()?.trim()
+                if (!chatAns.isNullOrBlank()) {
+                    addChatMessage(isUser = false, text = chatAns)
+                    conversationManager.recordAssistantTurn(chatAns, taskId)
+                    speechOutputManager?.speak(chatAns, languageHint = lang, queue = true)
                 }
+            }
+
+            observability.finishTrace(taskId, execStatus)
+            stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.IDLE, taskId, "Finished")
+
+            if (result.success) {
+                setUiState(
+                    AssistantUiState.Completed(
+                        workflowName = goal,
+                        completedSteps = result.stepsExecuted,
+                        totalSteps = result.stepsExecuted,
+                        message = completionText
+                    )
+                )
             } else {
-                addChatMessage(isUser = false, text = "Stopped: ${result.message}")
-                setUiState(AssistantUiState.Error(result.message))
+                setUiState(AssistantUiState.Error(completionText))
             }
         }
     }

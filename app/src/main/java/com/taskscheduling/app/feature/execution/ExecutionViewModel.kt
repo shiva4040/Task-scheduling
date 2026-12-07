@@ -41,16 +41,12 @@ class ExecutionViewModel(
     fun startExecution() {
         val tid = activeTaskId ?: return
         viewModelScope.launch {
-            // 1. Try finding in taskRepository first
-            val task = taskRepository.getTaskById(tid)
-            var workflow = task?.workflow
+            // 1. Check persisted workflows in-memory first (avoids unnecessary IO bounce)
+            var workflow = workflowPersistenceRepository?.getWorkflow(tid)
 
-            // 2. If not found or workflow has no steps, check workflowPersistenceRepository
-            if ((workflow == null || workflow.steps.isEmpty()) && workflowPersistenceRepository != null) {
-                val persisted = workflowPersistenceRepository.getWorkflow(tid)
-                if (persisted != null) {
-                    workflow = persisted
-                }
+            // 2. Fallback to taskRepository if not found in workflowPersistenceRepository
+            if (workflow == null) {
+                workflow = taskRepository.getTaskById(tid)?.workflow
             }
 
             if (workflow != null) {

@@ -10,6 +10,10 @@ import com.taskscheduling.app.domain.model.Workflow
 import com.taskscheduling.app.domain.model.WorkflowStatus
 import com.taskscheduling.app.domain.model.WorkflowStep
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.coroutineContext
 import java.util.UUID
 
 /**
@@ -31,13 +35,16 @@ class AccessibilityV2DeviceDriver(
     private val service: TaskSchedulingAccessibilityService
 ) : V2DeviceDriver {
 
+    private val gestureMutex = Mutex()
+
     override suspend fun captureScreenshotBase64(): String? = service.takeScreenshotBase64()
 
     override fun captureUiNodes(): List<V2UiNode> = service.captureUiNodes()
 
     override fun collectDeviceContext(): DeviceContextInfo = DeviceContextProvider.collect(service)
 
-    override suspend fun executeStep(step: WorkflowStep): Boolean {
+    override suspend fun executeStep(step: WorkflowStep): Boolean = gestureMutex.withLock {
+        coroutineContext.ensureActive()
         // Primary detection & native Accessibility action whenever possible
         val handledNatively = when (step.actionType) {
             ActionType.TAP,
@@ -111,7 +118,8 @@ data class V2ExecutionResult(
     val revisedWorkflow: Boolean,
     val stepsExecuted: Int,
     val workflowId: String? = null,
-    val message: String
+    val message: String,
+    val taskId: String = UUID.randomUUID().toString()
 )
 
 /**

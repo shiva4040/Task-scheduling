@@ -1,7 +1,10 @@
 package com.taskscheduling.app.v2
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -35,6 +38,28 @@ class DirectGeminiClient(
             val latencyMs = System.currentTimeMillis() - startMs
             val status = json.optString("status", "ok")
             "Connected ($usedModel • $status • ${latencyMs}ms)"
+        }
+    }
+
+    suspend fun chatReply(
+        query: String,
+        apiKey: String,
+        model: String = defaultModel
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(apiKey.isNotBlank()) { "Gemini API key is not configured" }
+            val prompt = """
+                Reply conversationally and concisely to the user's message in the same language (English, Hindi, or Hinglish).
+                Return JSON: {"reply": "<your helpful response>"}
+                User: "$query"
+            """.trimIndent()
+            val (json, _) = callGeminiJsonWithFallback(
+                apiKey = apiKey.trim(),
+                primaryModel = model.ifBlank { defaultModel },
+                prompt = prompt,
+                screenshotBase64 = null
+            )
+            json.optString("reply").ifBlank { json.toString() }
         }
     }
 
@@ -107,7 +132,7 @@ class DirectGeminiClient(
         }
     }
 
-    private fun callGeminiJsonWithFallback(
+    private suspend fun callGeminiJsonWithFallback(
         apiKey: String,
         primaryModel: String,
         prompt: String,
@@ -116,9 +141,7 @@ class DirectGeminiClient(
         val candidates = (listOf(primaryModel) + FALLBACK_MODELS).distinct()
         var lastError: Throwable? = null
         for ((index, candidate) in candidates.withIndex()) {
-            if (Thread.currentThread().isInterrupted) {
-                throw InterruptedException("Gemini request cancelled")
-            }
+            coroutineContext.ensureActive()
             try {
                 return callGeminiJson(apiKey, candidate, prompt, screenshotBase64) to candidate
             } catch (e: RetryableGeminiException) {
@@ -139,7 +162,7 @@ class DirectGeminiClient(
 
     private class RetryableGeminiException(message: String) : RuntimeException(message)
 
-    private fun callGeminiJson(
+    private suspend fun callGeminiJson(
         apiKey: String,
         model: String,
         prompt: String,
@@ -176,6 +199,9 @@ class DirectGeminiClient(
             readTimeout = readTimeoutMs
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
         }
+        val completionHandle = kotlin.coroutines.coroutineContext.job.invokeOnCompletion {
+            runCatching { conn.disconnect() }
+        }
         val code: Int
         val body: String
         try {
@@ -188,6 +214,7 @@ class DirectGeminiClient(
         } catch (e: java.io.IOException) {
             throw RetryableGeminiException("Gemini API network error ($model): ${e.message}")
         } finally {
+            completionHandle.dispose()
             conn.disconnect()
         }
         if (code in listOf(404, 429, 500, 502, 503, 504) ||

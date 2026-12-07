@@ -420,7 +420,9 @@ class WorkflowRecordingSavingAndExecutionPipelineTest {
         override suspend fun stepNext() {
             val curr = _session.value.currentStepIndex
             val tot = _session.value.totalSteps
-            if (curr + 1 < tot) {
+            if (tot == 0) {
+                _session.value = _session.value.copy(currentStepIndex = curr + 1)
+            } else if (curr + 1 < tot) {
                 _session.value = _session.value.copy(
                     currentStepIndex = curr + 1,
                     progress = (curr + 2).toFloat() / tot

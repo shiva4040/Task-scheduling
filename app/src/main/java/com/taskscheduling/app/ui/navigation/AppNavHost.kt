@@ -11,7 +11,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import com.taskscheduling.app.assistant.TaskNotificationScheduler
-import com.taskscheduling.app.automation.mock.MockAutomationEngine
+import com.taskscheduling.app.automation.AutomationEngine
 import com.taskscheduling.app.automation.mock.MockVoiceEngine
 import com.taskscheduling.app.data.repository.ActivityRepositoryImpl
 import com.taskscheduling.app.data.repository.FamilyRepositoryImpl
@@ -59,7 +59,7 @@ fun AppNavHost(
     settingsRepository: SettingsRepositoryImpl,
     activityRepository: ActivityRepositoryImpl,
     familyRepository: FamilyRepositoryImpl,
-    automationEngine: MockAutomationEngine,
+    automationEngine: AutomationEngine,
     realAutomationEngine: AndroidAccessibilityAutomationEngine,
     persistenceRepository: WorkflowPersistenceRepository,
     navigationTargetState: androidx.compose.runtime.MutableState<NavigationTarget?>? = null,

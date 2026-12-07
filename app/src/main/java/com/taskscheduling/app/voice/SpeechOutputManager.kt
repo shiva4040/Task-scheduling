@@ -17,6 +17,16 @@ import java.util.Locale
 interface SpeechOutputManager {
     val isSpeaking: StateFlow<Boolean>
     fun speak(text: String, onSpeechStarted: () -> Unit = {}, onSpeechFinished: () -> Unit = {})
+    fun speak(
+        text: String,
+        languageHint: String = "en",
+        queue: Boolean = false,
+        onSpeechStarted: () -> Unit = {},
+        onSpeechFinished: () -> Unit = {}
+    ) {
+        speak(text, onSpeechStarted, onSpeechFinished)
+    }
+    fun isHindiVoiceSupported(): Boolean = false
     fun stop()
     fun release()
 }
@@ -42,12 +52,36 @@ class AndroidSpeechOutputManager(
     }
 
     override fun speak(text: String, onSpeechStarted: () -> Unit, onSpeechFinished: () -> Unit) {
+        speak(text, languageHint = "en", queue = false, onSpeechStarted = onSpeechStarted, onSpeechFinished = onSpeechFinished)
+    }
+
+    override fun isHindiVoiceSupported(): Boolean {
+        val activeTts = tts ?: return false
+        if (!isInitialized) return false
+        return activeTts.isLanguageAvailable(Locale("hi", "IN")) >= TextToSpeech.LANG_AVAILABLE
+    }
+
+    override fun speak(
+        text: String,
+        languageHint: String,
+        queue: Boolean,
+        onSpeechStarted: () -> Unit,
+        onSpeechFinished: () -> Unit
+    ) {
         val activeTts = tts
         if (!isInitialized || activeTts == null) {
             onSpeechStarted()
             onSpeechFinished()
             return
         }
+
+        val targetLocale = if (languageHint == "hi" || text.any { it in '\u0900'..'\u097F' }) {
+            val hi = Locale("hi", "IN")
+            if (activeTts.isLanguageAvailable(hi) >= TextToSpeech.LANG_AVAILABLE) hi else Locale.US
+        } else {
+            Locale.US
+        }
+        runCatching { activeTts.language = targetLocale }
 
         val utteranceId = "utterance_${System.currentTimeMillis()}"
         _isSpeaking.value = true
@@ -74,7 +108,8 @@ class AndroidSpeechOutputManager(
             }
         })
 
-        activeTts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        val queueMode = if (queue) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
+        activeTts.speak(text, queueMode, null, utteranceId)
     }
 
     override fun stop() {

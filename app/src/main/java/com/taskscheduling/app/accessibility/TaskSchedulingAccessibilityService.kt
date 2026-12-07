@@ -92,6 +92,18 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
             taskNotificationScheduler = notificationScheduler,
             deviceProfileProvider = { AccessibilityUtils.getDeviceProfile(this) }
         ).apply {
+            speechOutputManager = com.taskscheduling.app.voice.AndroidSpeechOutputManager(this@TaskSchedulingAccessibilityService)
+            unifiedChatResponder = { query, _ ->
+                val key = settingsRepo.getPreferences().geminiApiKey
+                if (key.isNotBlank()) {
+                    com.taskscheduling.app.v2.DirectGeminiClient().chatReply(
+                        query = query,
+                        apiKey = key
+                    )
+                } else {
+                    Result.failure(IllegalStateException("Gemini API key not configured"))
+                }
+            }
             v2GoalExecutor = { goal, onStep ->
                 v2Orchestrator.executeGoal(goal, onStatusUpdate = onStep)
             }

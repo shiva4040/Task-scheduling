@@ -141,6 +141,10 @@ object RecordingManager {
         sessionStartTime = System.currentTimeMillis()
         totalPausedDurationMs = 0L
         pauseStartTime = 0L
+        lastActionTimestamp = 0L
+        lastActionType = null
+        lastActionCoordX = -1
+        lastActionCoordY = -1
         _recordedSteps.value = emptyList()
         _elapsedSeconds.value = 0L
         activeDeviceProfile = deviceProfile ?: if (context != null) {

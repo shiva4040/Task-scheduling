@@ -11,7 +11,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.taskscheduling.app.automation.mock.MockAutomationEngine
 import com.taskscheduling.app.data.repository.ActivityRepositoryImpl
 import com.taskscheduling.app.data.repository.FamilyRepositoryImpl
 import com.taskscheduling.app.data.repository.SettingsRepositoryImpl
@@ -37,7 +36,6 @@ fun TaskSchedulingApp(
     val activityRepository = remember { ActivityRepositoryImpl() }
     val familyRepository = remember { FamilyRepositoryImpl() }
     val realAutomationEngine = remember { com.taskscheduling.app.automation.AndroidAccessibilityAutomationEngine(context) }
-    val automationEngine = remember { MockAutomationEngine() }
 
     val appSettings by settingsRepository.getAppSettings().collectAsState(initial = com.taskscheduling.app.domain.model.AppSettings())
 
@@ -82,7 +80,7 @@ fun TaskSchedulingApp(
                 settingsRepository = settingsRepository,
                 activityRepository = activityRepository,
                 familyRepository = familyRepository,
-                automationEngine = automationEngine,
+                automationEngine = realAutomationEngine,
                 realAutomationEngine = realAutomationEngine,
                 persistenceRepository = persistenceRepository,
                 navigationTargetState = navigationTargetState,
