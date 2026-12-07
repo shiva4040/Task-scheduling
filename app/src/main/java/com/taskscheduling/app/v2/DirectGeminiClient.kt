@@ -48,6 +48,7 @@ class DirectGeminiClient(
         maxSteps: Int = 12,
         executionMode: String = "slow",
         apiKey: String,
+        activePackage: String? = null,
         model: String = defaultModel
     ): Result<V2PlannedStep> = withContext(Dispatchers.IO) {
         runCatching {
@@ -61,7 +62,8 @@ class DirectGeminiClient(
                 stepIndex = stepIndex,
                 maxSteps = maxSteps,
                 executionMode = executionMode,
-                hasScreenshot = !screenshotBase64.isNullOrBlank()
+                hasScreenshot = !screenshotBase64.isNullOrBlank(),
+                activePackage = activePackage
             )
             val (json, usedModel) = callGeminiJsonWithFallback(
                 apiKey = apiKey.trim(),
@@ -262,7 +264,8 @@ class DirectGeminiClient(
         stepIndex: Int,
         maxSteps: Int,
         executionMode: String,
-        hasScreenshot: Boolean
+        hasScreenshot: Boolean,
+        activePackage: String? = null
     ): String {
         val nodesText = formatNodes(uiNodes)
         val historyText = if (history.isEmpty()) {
@@ -277,13 +280,14 @@ class DirectGeminiClient(
         } else {
             "No screenshot attached; rely on the Accessibility UI nodes."
         }
+        val pkgLine = if (!activePackage.isNullOrBlank()) "Current Active App Package: $activePackage\n" else ""
 
         return """
 You are the autonomous Android UI Automation Agent for Task Scheduling, connected directly to Android AccessibilityService.
 User Goal: "$goal"
 Device: ${deviceContext.manufacturer} ${deviceContext.model} | UI: ${deviceContext.uiSkin} | Android ${deviceContext.androidVersion} (API ${deviceContext.apiLevel})
 Screen Resolution: ${deviceContext.screenWidth}x${deviceContext.screenHeight} (${deviceContext.orientation})
-Current Step: $stepIndex / $maxSteps | Speed Mode: $executionMode
+${pkgLine}Current Step: $stepIndex / $maxSteps | Speed Mode: $executionMode
 $visionNote
 
 Previous Executed Steps:
@@ -294,6 +298,7 @@ $nodesText
 
 Choose the SINGLE best next action to progress toward the User Goal.
 Allowed action_type values:
+- LAUNCH_APP (requires target_element with the app name to open directly, e.g. "My Files", "Files", "Settings", "Chrome", "Gallery", "YouTube")
 - TAP (requires x, y, and optionally target_element matching node text/content_desc)
 - DOUBLE_TAP (requires x, y)
 - LONG_PRESS (requires x, y, duration_ms >= 800)
@@ -303,14 +308,16 @@ Allowed action_type values:
 - HOME
 - WAIT (wait_after_ms)
 - CHAT_REPLY (set is_conversational=true and chat_reply="..." if the user is asking a question, chatting, or asking about what is on the screen rather than requesting a UI tap/swipe)
-- DONE (set is_done=true when the user's goal is already visible/completed on screen)
+- DONE (set is_done=true ONLY when the user's entire goal is already completed and visible on screen)
 
 Rules:
-1. If the user is asking a question or conversational message (not a UI action), return action_type="CHAT_REPLY", is_conversational=true, and put your helpful answer in "chat_reply".
-2. If the goal is already completed on the current screen, return action_type="DONE" and is_done=true.
-2. Prefer exact node center coordinates (x, y) from the UI nodes or visual element centers from the screenshot.
-3. For scrolling a list or finding off-screen items, use SWIPE_UP (e.g., x=${deviceContext.screenWidth / 2}, y=${(deviceContext.screenHeight * 0.72).toInt()}, end_x=${deviceContext.screenWidth / 2}, end_y=${(deviceContext.screenHeight * 0.28).toInt()}).
-4. Respond ONLY with a single JSON object matching this schema:
+1. If you need to open an app (such as "My Files" / "Files" to search for a file, or "Settings", etc.) and it is not currently open, prefer action_type="LAUNCH_APP" with target_element="<App Name>". If LAUNCH_APP is not applicable, swipe up on Home screen to open the app drawer.
+2. NEVER tap inside "com.taskscheduling.app" (the assistant app itself) unless the goal is explicitly about Task Scheduling.
+3. NEVER set is_done=true or action_type="DONE" until the final goal is actually achieved on screen (e.g., if searching for a file named "Shiva", do NOT stop until you have opened the file manager, typed "Shiva" in search, and the search results are shown!).
+4. If the user is asking a question or conversational message (not a UI action), return action_type="CHAT_REPLY", is_conversational=true, and put your helpful answer in "chat_reply".
+5. Prefer exact node center coordinates (x, y) from the UI nodes or visual element centers from the screenshot.
+6. For scrolling a list or finding off-screen items, use SWIPE_UP (e.g., x=${deviceContext.screenWidth / 2}, y=${(deviceContext.screenHeight * 0.72).toInt()}, end_x=${deviceContext.screenWidth / 2}, end_y=${(deviceContext.screenHeight * 0.28).toInt()}).
+7. Respond ONLY with a single JSON object matching this schema:
 {
   "action_type": "TAP",
   "x": 400,

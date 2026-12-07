@@ -61,6 +61,10 @@ class AccessibilityOverlayManager(private val context: Context) {
     private var onTargetCoordinateChanged: ((Int, Int) -> Unit)? = null
     private var onTargetDismissed: (() -> Unit)? = null
     private val activeTouchDots = mutableListOf<View>()
+    private var activeHoverDotView: ActivityDotView? = null
+    private var activeHoverDotParams: WindowManager.LayoutParams? = null
+    private var hoverDotMoveAnimator: android.animation.ValueAnimator? = null
+    private var hoverDotHideRunnable: Runnable? = null
 
     private var activeFloatingRecorderPanel: View? = null
     private var activeFloatingRecorderHandle: View? = null
@@ -107,6 +111,90 @@ class AccessibilityOverlayManager(private val context: Context) {
             dp,
             context.resources.displayMetrics
         ).toInt()
+    }
+
+    /**
+     * Shows or smoothly moves a glowing animated hover dot along a gesture path
+     * (from startX,startY to endX,endY) so the user can see live where the system is acting.
+     */
+    fun showAnimatedHoverDot(
+        startX: Int,
+        startY: Int,
+        endX: Int = startX,
+        endY: Int = startY,
+        durationMs: Long = 350L
+    ) {
+        mainHandler.post {
+            try {
+                val dotSizePx = (36 * context.resources.displayMetrics.density).toInt().coerceAtLeast(24)
+                val halfSize = dotSizePx / 2
+
+                hoverDotHideRunnable?.let { mainHandler.removeCallbacks(it) }
+                hoverDotMoveAnimator?.cancel()
+
+                var dot = activeHoverDotView
+                var params = activeHoverDotParams
+                if (dot == null || params == null) {
+                    dot = ActivityDotView(context).apply {
+                        state = ActivityDotState.PROCESSING
+                        enableAnimations = true
+                        alpha = 0.95f
+                    }
+                    params = WindowManager.LayoutParams(
+                        dotSizePx,
+                        dotSizePx,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.TRANSLUCENT
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.START
+                        x = startX - halfSize
+                        y = startY - halfSize
+                    }
+                    windowManager.addView(dot, params)
+                    activeHoverDotView = dot
+                    activeHoverDotParams = params
+                } else {
+                    dot.state = ActivityDotState.PROCESSING
+                    dot.alpha = 0.95f
+                }
+
+                val fromX = if (startX == endX && startY == endY) (params.x + halfSize) else startX
+                val fromY = if (startX == endX && startY == endY) (params.y + halfSize) else startY
+                val animDuration = durationMs.coerceIn(180L, 1200L)
+
+                hoverDotMoveAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = animDuration
+                    addUpdateListener { va ->
+                        val f = va.animatedValue as Float
+                        val curX = (fromX + (endX - fromX) * f).toInt()
+                        val curY = (fromY + (endY - fromY) * f).toInt()
+                        params.x = curX - halfSize
+                        params.y = curY - halfSize
+                        try {
+                            windowManager.updateViewLayout(dot, params)
+                        } catch (_: Exception) {}
+                    }
+                    start()
+                }
+
+                val hideTask = Runnable {
+                    try {
+                        activeHoverDotView?.let { v ->
+                            v.state = ActivityDotState.IDLE
+                            windowManager.removeView(v)
+                        }
+                    } catch (_: Exception) {}
+                    activeHoverDotView = null
+                    activeHoverDotParams = null
+                }
+                hoverDotHideRunnable = hideTask
+                mainHandler.postDelayed(hideTask, animDuration + 2200L)
+            } catch (_: Exception) {}
+        }
     }
 
     /**

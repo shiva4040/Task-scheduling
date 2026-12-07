@@ -257,6 +257,7 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
     }
 
     suspend fun performTap(x: Int, y: Int, durationMs: Long = 100L): Boolean {
+        overlayManager.showAnimatedHoverDot(x, y, x, y, durationMs.coerceAtLeast(220L))
         val path = Path().apply {
             moveTo(x.toFloat(), y.toFloat())
         }
@@ -272,6 +273,7 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
         endY: Int,
         durationMs: Long = 300L
     ): Boolean {
+        overlayManager.showAnimatedHoverDot(startX, startY, endX, endY, durationMs.coerceAtLeast(250L))
         val path = Path().apply {
             moveTo(startX.toFloat(), startY.toFloat())
             lineTo(endX.toFloat(), endY.toFloat())
@@ -352,6 +354,11 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
         }
 
         val target = matchedNode ?: return false
+        val rect = android.graphics.Rect()
+        target.getBoundsInScreen(rect)
+        if (!rect.isEmpty) {
+            overlayManager.showAnimatedHoverDot(rect.centerX(), rect.centerY(), rect.centerX(), rect.centerY(), 300L)
+        }
         return when (actionType) {
             com.taskscheduling.app.domain.model.ActionType.LONG_PRESS -> {
                 var cur: AccessibilityNodeInfo? = target
@@ -420,7 +427,7 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
     /**
      * Captures the current screen as a compressed JPEG base64 string (Android 11+ / API 30+).
      */
-    suspend fun takeScreenshotBase64(maxWidth: Int = 720, quality: Int = 75): String? {
+    suspend fun takeScreenshotBase64(maxWidth: Int = 1080, quality: Int = 75): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val deferred = CompletableDeferred<String?>()
         val handler = Handler(Looper.getMainLooper())

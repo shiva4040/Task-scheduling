@@ -687,6 +687,19 @@ class V2AutomationOrchestrator(
                 )
             }
 
+            if (planned.actionType == "LAUNCH_APP") {
+                val appToLaunch = (planned.targetElement ?: planned.textInput ?: planned.label).trim()
+                if (appToLaunch.isNotBlank()) {
+                    onStatusUpdate?.invoke("Launching $appToLaunch...")
+                    val launched = deviceDriver.launchAppByCommand(appToLaunch)
+                    if (launched) {
+                        history.add(V2StepHistoryItem(stepIdx, "LAUNCH_APP", "Launch $appToLaunch", 0, 0, appToLaunch))
+                        delay(maxOf(1200L, speedMode.transitionWaitMs))
+                        continue
+                    }
+                }
+            }
+
             if (planned.isDone || planned.actionType == "DONE") {
                 break
             }
@@ -849,7 +862,7 @@ class V2AutomationOrchestrator(
         )
         recordedSteps.add(homeStep)
         history.add(V2StepHistoryItem(1, ActionType.HOME.name, homeStep.label, 0, 0, null))
-        delay(450L)
+        delay(800L)
 
         var repeatCount = 0
         var lastSignature = ""
@@ -858,6 +871,7 @@ class V2AutomationOrchestrator(
             onStatusUpdate?.invoke("Gemini API analyzing screenshot & UI tree (Step $stepIdx)...")
             val nodes = deviceDriver.captureUiNodes()
             val screenshot = deviceDriver.captureScreenshotBase64()
+            val activePkg = deviceDriver.getActivePackageName()
 
             val plannedResult = directGeminiClient.planNextStep(
                 goal = goal,
@@ -868,7 +882,8 @@ class V2AutomationOrchestrator(
                 stepIndex = stepIdx,
                 maxSteps = maxSteps,
                 executionMode = speedMode.name.lowercase(),
-                apiKey = apiKey
+                apiKey = apiKey,
+                activePackage = activePkg
             )
 
             val planned = plannedResult.getOrElse { err ->
@@ -892,6 +907,19 @@ class V2AutomationOrchestrator(
                     stepsExecuted = recordedSteps.size,
                     message = reply
                 )
+            }
+
+            if (planned.actionType == "LAUNCH_APP") {
+                val appToLaunch = (planned.targetElement ?: planned.textInput ?: planned.label).trim()
+                if (appToLaunch.isNotBlank()) {
+                    onStatusUpdate?.invoke("Launching $appToLaunch...")
+                    val launched = deviceDriver.launchAppByCommand(appToLaunch)
+                    if (launched) {
+                        history.add(V2StepHistoryItem(stepIdx, "LAUNCH_APP", "Launch $appToLaunch", 0, 0, appToLaunch))
+                        delay(maxOf(1200L, speedMode.transitionWaitMs))
+                        continue
+                    }
+                }
             }
 
             if (planned.isDone || planned.actionType == "DONE") {
