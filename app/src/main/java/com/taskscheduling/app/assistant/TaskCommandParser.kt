@@ -212,7 +212,8 @@ object TaskCommandParser {
     private fun parseSearchCommand(text: String): TaskParseResult? {
         val lower = text.lowercase(Locale.ROOT)
         val patterns = listOf(
-            Regex("^(?:find|search|look\\s+for|show\\s+tasks\\s+about)\\s+(?:my\\s+)?(?:task\\s+|tasks\\s+)?(?:about\\s+|for\\s+)?(.+)$")
+            Regex("^(?:find|search|look\\s+for)\\s+(?:my\\s+)?(?:task|tasks)\\s+(?:about\\s+|for\\s+)?(.+)$"),
+            Regex("^show\\s+tasks\\s+about\\s+(.+)$")
         )
         for (pattern in patterns) {
             val match = pattern.matchEntire(lower)
