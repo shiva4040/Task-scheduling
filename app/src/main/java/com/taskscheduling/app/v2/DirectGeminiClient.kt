@@ -26,15 +26,15 @@ class DirectGeminiClient(
             require(apiKey.isNotBlank()) { "Gemini API key is empty" }
             val startMs = System.currentTimeMillis()
             val targetModel = model.ifBlank { defaultModel }
-            val json = callGeminiJson(
+            val (json, usedModel) = callGeminiJsonWithFallback(
                 apiKey = apiKey.trim(),
-                model = targetModel,
+                primaryModel = targetModel,
                 prompt = """Reply with JSON: {"status":"ok","reply":"Gemini API connected"}""",
                 screenshotBase64 = null
             )
             val latencyMs = System.currentTimeMillis() - startMs
             val status = json.optString("status", "ok")
-            "Connected ($targetModel • $status • ${latencyMs}ms)"
+            "Connected ($usedModel • $status • ${latencyMs}ms)"
         }
     }
 
@@ -63,14 +63,14 @@ class DirectGeminiClient(
                 executionMode = executionMode,
                 hasScreenshot = !screenshotBase64.isNullOrBlank()
             )
-            val json = callGeminiJson(
+            val (json, usedModel) = callGeminiJsonWithFallback(
                 apiKey = apiKey.trim(),
-                model = model.ifBlank { defaultModel },
+                primaryModel = model.ifBlank { defaultModel },
                 prompt = prompt,
                 screenshotBase64 = screenshotBase64
             )
             val latencyMs = (System.currentTimeMillis() - startMs).toInt()
-            parsePlannedStep(json, stepIndex, model.ifBlank { defaultModel }, latencyMs, !screenshotBase64.isNullOrBlank())
+            parsePlannedStep(json, stepIndex, usedModel, latencyMs, !screenshotBase64.isNullOrBlank())
         }
     }
 
@@ -87,9 +87,9 @@ class DirectGeminiClient(
             require(apiKey.isNotBlank()) { "Gemini API key is not configured" }
             val startMs = System.currentTimeMillis()
             val prompt = buildVerifyPrompt(goal, executedSteps, uiNodes, deviceContext)
-            val json = callGeminiJson(
+            val (json, usedModel) = callGeminiJsonWithFallback(
                 apiKey = apiKey.trim(),
-                model = model.ifBlank { defaultModel },
+                primaryModel = model.ifBlank { defaultModel },
                 prompt = prompt,
                 screenshotBase64 = screenshotBase64
             )
@@ -99,11 +99,40 @@ class DirectGeminiClient(
                 confidence = json.optDouble("confidence", 0.85).toFloat(),
                 reason = json.optString("reason", "Verified by Gemini API"),
                 shouldRevise = json.optBoolean("should_revise", false),
-                engineUsed = "direct_gemini:${model.ifBlank { defaultModel }}",
+                engineUsed = "direct_gemini:$usedModel",
                 latencyMs = latencyMs
             )
         }
     }
+
+    private fun callGeminiJsonWithFallback(
+        apiKey: String,
+        primaryModel: String,
+        prompt: String,
+        screenshotBase64: String?
+    ): Pair<JSONObject, String> {
+        val candidates = (listOf(primaryModel) + FALLBACK_MODELS).distinct()
+        var lastError: Throwable? = null
+        for ((index, candidate) in candidates.withIndex()) {
+            try {
+                return callGeminiJson(apiKey, candidate, prompt, screenshotBase64) to candidate
+            } catch (e: RetryableGeminiException) {
+                lastError = e
+                if (index < candidates.lastIndex) {
+                    val backoffMs = (400L * (index + 1)).coerceAtMost(1600L)
+                    try {
+                        Thread.sleep(backoffMs)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw e
+                    }
+                }
+            }
+        }
+        throw (lastError ?: IllegalStateException("All Gemini fallback models failed"))
+    }
+
+    private class RetryableGeminiException(message: String) : RuntimeException(message)
 
     private fun callGeminiJson(
         apiKey: String,
@@ -148,6 +177,13 @@ class DirectGeminiClient(
         val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
             ?.bufferedReader()?.readText().orEmpty()
         conn.disconnect()
+        if (code in listOf(429, 500, 502, 503, 504) ||
+            body.contains("high demand", ignoreCase = true) ||
+            body.contains("UNAVAILABLE", ignoreCase = true) ||
+            body.contains("RESOURCE_EXHAUSTED", ignoreCase = true)
+        ) {
+            throw RetryableGeminiException("Gemini API HTTP $code ($model): $body")
+        }
         if (code !in 200..299) error("Gemini API HTTP $code: $body")
 
         val root = JSONObject(body)
@@ -337,6 +373,15 @@ Respond ONLY with JSON:
     }
 
     companion object {
-        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-lite"
+        private val FALLBACK_MODELS = listOf(
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-flash-lite-latest",
+            "gemini-flash-latest"
+        )
     }
 }
