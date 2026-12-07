@@ -179,7 +179,7 @@ class DirectGeminiClient(
         val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
             ?.bufferedReader()?.readText().orEmpty()
         conn.disconnect()
-        if (code in listOf(429, 500, 502, 503, 504) ||
+        if (code in listOf(404, 429, 500, 502, 503, 504) ||
             body.contains("high demand", ignoreCase = true) ||
             body.contains("UNAVAILABLE", ignoreCase = true) ||
             body.contains("RESOURCE_EXHAUSTED", ignoreCase = true)
@@ -385,15 +385,15 @@ Respond ONLY with JSON:
     }
 
     companion object {
-        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-lite"
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
         private val FALLBACK_MODELS = listOf(
-            "gemini-2.5-flash-lite",
-            "gemini-2.5-flash",
             "gemini-3.5-flash-lite",
             "gemini-3.5-flash",
             "gemini-3.1-flash-lite",
             "gemini-flash-lite-latest",
-            "gemini-flash-latest"
+            "gemini-flash-latest",
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash"
         )
     }
 }

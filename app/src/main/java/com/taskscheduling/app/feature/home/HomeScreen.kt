@@ -357,7 +357,6 @@ fun HomeScreen(
                         viewModel.onCommandChange("")
                         committedSpeechPrefix = ""
                         if (controller != null) {
-                            controller.addChatMessage(isUser = true, text = cmd)
                             controller.processCommand(cmd)
                         }
                     }
