@@ -147,6 +147,59 @@ class V2AutomationOrchestrator(
         return mode == "direct_gemini" || mode == "online_gemini_direct"
     }
 
+    private suspend fun requireBoundaryConfirmation(
+        goal: String,
+        stepLabel: String,
+        actionType: String? = null,
+        targetElement: String? = null,
+        expectedScreen: String? = null,
+        textInput: String? = null,
+        explicitFlag: Boolean = false,
+        uiNodes: List<V2UiNode> = emptyList(),
+        activePackage: String? = null,
+        isGoalLevel: Boolean = false
+    ): Boolean {
+        val isSecure = com.taskscheduling.app.assistant.SensitiveActionPolicy.isSecureScreenContext(
+            packageName = activePackage,
+            screenSummary = expectedScreen,
+            uiTextTokens = uiNodes.mapNotNull { n ->
+                "${n.text} ${n.contentDesc} ${n.resourceId}".trim().takeIf { it.isNotBlank() }
+            }
+        )
+        val isStepSensitive = com.taskscheduling.app.assistant.SensitiveActionPolicy.isSensitiveStep(
+            actionType = actionType,
+            label = stepLabel,
+            targetElement = targetElement,
+            expectedScreen = expectedScreen,
+            textInput = textInput,
+            requiresConfirmationFlag = explicitFlag,
+            isSecureScreen = isSecure
+        )
+        val isGoalSensitive = com.taskscheduling.app.assistant.SensitiveActionPolicy.isSensitiveGoal(goal)
+        if (!isStepSensitive && !isGoalSensitive) {
+            return true
+        }
+        val provider = confirmationProvider ?: return false // Fail closed when provider is unavailable
+        val prompt = if (isGoalLevel && !isStepSensitive) {
+            "Confirm goal-level sensitive action: $goal"
+        } else {
+            "Confirm sensitive action ($stepLabel) for: $goal"
+        }
+        return runCatching { provider.invoke(prompt) }.getOrDefault(false)
+    }
+
+    private fun blockedResult(
+        revisedWorkflow: Boolean,
+        stepsExecuted: Int
+    ): V2ExecutionResult = V2ExecutionResult(
+        success = false,
+        usedCachedWorkflow = false,
+        verifiedAtEnd = false,
+        revisedWorkflow = revisedWorkflow,
+        stepsExecuted = stepsExecuted,
+        message = "Blocked: explicit user confirmation is required and was unavailable, rejected, or cancelled."
+    )
+
     suspend fun executeGoal(
         goal: String,
         maxSteps: Int = 10,
@@ -156,9 +209,28 @@ class V2AutomationOrchestrator(
 
         // Fast Path: Replay locally recorded steps immediately (works offline too!)
         if (cached != null && cached.steps.isNotEmpty()) {
+            val cachedGoalApproved = requireBoundaryConfirmation(
+                goal = goal,
+                stepLabel = cached.name,
+                isGoalLevel = true
+            )
+            if (!cachedGoalApproved) {
+                return blockedResult(revisedWorkflow = false, stepsExecuted = 0)
+            }
             onStatusUpdate?.invoke("Running recorded '${cached.name}' (${cached.steps.size} steps)...")
             var executed = 0
             for (step in cached.steps) {
+                val stepApproved = requireBoundaryConfirmation(
+                    goal = goal,
+                    stepLabel = step.label.ifBlank { step.description },
+                    actionType = step.actionType.name,
+                    targetElement = step.targetElement,
+                    expectedScreen = step.targetScreen,
+                    textInput = step.textInput
+                )
+                if (!stepApproved) {
+                    return blockedResult(revisedWorkflow = false, stepsExecuted = executed)
+                }
                 val ok = deviceDriver.executeStep(step)
                 if (!ok) break
                 executed++
@@ -296,18 +368,15 @@ class V2AutomationOrchestrator(
             }
             onStatusUpdate?.invoke(planText)
 
-            if (apiPlan.requiresConfirmation && confirmationProvider != null) {
-                val approved = confirmationProvider.invoke("Confirm API plan for: $goal")
-                if (!approved) {
-                    return V2ExecutionResult(
-                        success = false,
-                        usedCachedWorkflow = false,
-                        verifiedAtEnd = false,
-                        revisedWorkflow = existingWorkflowId != null,
-                        stepsExecuted = 0,
-                        message = "Action cancelled by user confirmation check."
-                    )
-                }
+            if (!requireBoundaryConfirmation(
+                    goal = goal,
+                    stepLabel = "API plan",
+                    explicitFlag = apiPlan.requiresConfirmation,
+                    activePackage = deviceDriver.getActivePackageName(),
+                    isGoalLevel = true
+                )
+            ) {
+                return blockedResult(revisedWorkflow = existingWorkflowId != null, stepsExecuted = 0)
             }
 
             // Hardcoded Rule 1: Always go to Home Screen first before executing API steps
@@ -335,6 +404,19 @@ class V2AutomationOrchestrator(
                 }
                 val targetName = planned.targetUiElement ?: planned.targetElement
                 val activePkg = deviceDriver.getActivePackageName()?.lowercase().orEmpty()
+                if (!requireBoundaryConfirmation(
+                        goal = goal,
+                        stepLabel = planned.label.ifBlank { planned.actionType },
+                        actionType = planned.actionType,
+                        targetElement = targetName,
+                        expectedScreen = planned.expectedScreen,
+                        textInput = planned.textInput,
+                        explicitFlag = planned.requiresConfirmation,
+                        activePackage = activePkg
+                    )
+                ) {
+                    return blockedResult(revisedWorkflow = existingWorkflowId != null, stepsExecuted = recordedSteps.size)
+                }
 
                 // Hardcoded Rule 2: Open apps directly via Android command & skip if already open
                 if (!targetName.isNullOrBlank() && actionType == ActionType.TAP &&
@@ -695,6 +777,25 @@ class V2AutomationOrchestrator(
                 )
             }
 
+            if (planned.isDone || planned.actionType == "DONE") {
+                break
+            }
+
+            if (!requireBoundaryConfirmation(
+                    goal = goal,
+                    stepLabel = planned.label.ifBlank { planned.actionType },
+                    actionType = planned.actionType,
+                    targetElement = planned.targetElement ?: planned.targetUiElement,
+                    expectedScreen = planned.expectedScreen,
+                    textInput = planned.textInput,
+                    explicitFlag = planned.requiresConfirmation,
+                    uiNodes = nodes,
+                    activePackage = deviceDriver.getActivePackageName()
+                )
+            ) {
+                return blockedResult(revisedWorkflow = existingWorkflowId != null, stepsExecuted = recordedSteps.size)
+            }
+
             if (planned.actionType == "LAUNCH_APP") {
                 val appToLaunch = (planned.targetElement ?: planned.textInput ?: planned.label).trim()
                 if (appToLaunch.isNotBlank()) {
@@ -705,24 +806,6 @@ class V2AutomationOrchestrator(
                         delay(maxOf(1200L, speedMode.transitionWaitMs))
                         continue
                     }
-                }
-            }
-
-            if (planned.isDone || planned.actionType == "DONE") {
-                break
-            }
-
-            if (planned.requiresConfirmation && confirmationProvider != null && recordedSteps.size == 1) {
-                val approved = confirmationProvider.invoke("Confirm sensitive action: ${planned.label}")
-                if (!approved) {
-                    return V2ExecutionResult(
-                        success = false,
-                        usedCachedWorkflow = false,
-                        verifiedAtEnd = false,
-                        revisedWorkflow = existingWorkflowId != null,
-                        stepsExecuted = recordedSteps.size,
-                        message = "Action cancelled by user confirmation check."
-                    )
                 }
             }
 
@@ -917,6 +1000,26 @@ class V2AutomationOrchestrator(
                 )
             }
 
+            if (planned.isDone || planned.actionType == "DONE") {
+                onStatusUpdate?.invoke("Gemini API confirmed goal complete.")
+                break
+            }
+
+            if (!requireBoundaryConfirmation(
+                    goal = goal,
+                    stepLabel = planned.label.ifBlank { planned.actionType },
+                    actionType = planned.actionType,
+                    targetElement = planned.targetElement ?: planned.targetUiElement,
+                    expectedScreen = planned.expectedScreen,
+                    textInput = planned.textInput,
+                    explicitFlag = planned.requiresConfirmation,
+                    uiNodes = nodes,
+                    activePackage = deviceDriver.getActivePackageName()
+                )
+            ) {
+                return blockedResult(revisedWorkflow = existingWorkflowId != null, stepsExecuted = recordedSteps.size)
+            }
+
             if (planned.actionType == "LAUNCH_APP") {
                 val appToLaunch = (planned.targetElement ?: planned.textInput ?: planned.label).trim()
                 if (appToLaunch.isNotBlank()) {
@@ -927,25 +1030,6 @@ class V2AutomationOrchestrator(
                         delay(maxOf(1200L, speedMode.transitionWaitMs))
                         continue
                     }
-                }
-            }
-
-            if (planned.isDone || planned.actionType == "DONE") {
-                onStatusUpdate?.invoke("Gemini API confirmed goal complete.")
-                break
-            }
-
-            if (planned.requiresConfirmation && confirmationProvider != null) {
-                val approved = confirmationProvider.invoke("Confirm action: ${planned.label}")
-                if (!approved) {
-                    return V2ExecutionResult(
-                        success = false,
-                        usedCachedWorkflow = false,
-                        verifiedAtEnd = false,
-                        revisedWorkflow = existingWorkflowId != null,
-                        stepsExecuted = recordedSteps.size,
-                        message = "Action cancelled by user confirmation check."
-                    )
                 }
             }
 

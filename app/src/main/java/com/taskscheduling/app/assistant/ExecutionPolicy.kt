@@ -65,3 +65,110 @@ object DefaultExecutionPolicyResolver : ExecutionPolicyResolver {
         return ExecutionPolicy.CONFIRMATION_REQUIRED
     }
 }
+
+/**
+ * Single-use, task-bound, expiring confirmation approval token.
+ * Prevents stale, replayed, cross-task, or post-cancellation approvals from authorizing execution.
+ */
+data class BoundConfirmationApproval(
+    val taskId: String,
+    val normalizedGoal: String,
+    val stepSignature: String? = null,
+    val grantedAtMs: Long,
+    val expiresAtMs: Long,
+    private var consumed: Boolean = false
+) {
+    fun tryConsume(
+        expectedTaskId: String,
+        expectedGoal: String,
+        expectedStepSignature: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+        isTaskCancelled: Boolean = false
+    ): Boolean {
+        if (consumed || isTaskCancelled) return false
+        if (nowMs > expiresAtMs) return false
+        if (taskId != expectedTaskId) return false
+        if (normalizedGoal != expectedGoal.trim().lowercase()) return false
+        if (stepSignature != null && expectedStepSignature != null && stepSignature != expectedStepSignature) return false
+        consumed = true
+        return true
+    }
+}
+
+/**
+ * Centralized sensitive-action classifier enforced at the final execution boundary.
+ * Covers messaging/calls, payments/banking, data/app deletion, install/uninstall,
+ * factory reset, password/account/security changes, accessibility/device-admin toggles,
+ * and secure screen contexts.
+ */
+object SensitiveActionPolicy {
+
+    private val sensitivePatterns = listOf(
+        // Messaging, emails, calls
+        Regex("\\b(send|reply|forward|compose|post|tweet|dm|bhej|bhejo|bhejna)\\b"),
+        Regex("\\b(message|sms|whatsapp|telegram|email|mail|gmail|call|dial|ring|phone)\\b"),
+        // Payments, banking, purchases
+        Regex("\\b(pay|payment|upi|gpay|phonepe|paytm|bhim|rupay|transfer|bank|neft|imps|rtgs|transaction|checkout|buy|purchase|order|paise|money|rupee|rs)\\b"),
+        // Deleting files, apps, data, tasks
+        Regex("\\b(delete|remove|erase|wipe|clear\\s+data|clear\\s+storage|format|trash|hatao|mita|mitao|del)\\b"),
+        // Installing / uninstalling
+        Regex("\\b(install|uninstall|sideload|apk)\\b"),
+        // Factory reset
+        Regex("\\b(factory\\s+reset|reset\\s+phone|reset\\s+device|hard\\s+reset|erase\\s+all)\\b"),
+        // Passwords, accounts, security/privacy settings
+        Regex("\\b(password|passcode|pin|otp|cvv|biometric|fingerprint|face\\s+unlock|account|sign\\s+out|log\\s+out|security|privacy|permission|lock\\s+screen)\\b"),
+        // Accessibility, device admin, USB debugging
+        Regex("\\b(accessibility|device\\s+admin|admin\\s+app|usb\\s+debugging)\\b")
+    )
+
+    private val secureScreenPatterns = listOf(
+        Regex("\\b(password|passcode|pin|otp|cvv|upi\\s+pin|enter\\s+pin|confirm\\s+payment|authorize|biometric|fingerprint|keyguard|device\\s+admin|accessibility\\s+service|factory\\s+reset|confirm\\s+transfer)\\b")
+    )
+
+    fun isSensitiveGoal(text: String?): Boolean {
+        if (text.isNullOrBlank()) return false
+        val lower = text.trim().lowercase()
+        return sensitivePatterns.any { it.containsMatchIn(lower) }
+    }
+
+    fun isSensitiveStep(
+        actionType: String?,
+        label: String?,
+        targetElement: String?,
+        expectedScreen: String?,
+        textInput: String? = null,
+        requiresConfirmationFlag: Boolean = false,
+        isSecureScreen: Boolean = false
+    ): Boolean {
+        if (requiresConfirmationFlag || isSecureScreen) return true
+        val combined = listOfNotNull(actionType, label, targetElement, expectedScreen, textInput)
+            .joinToString(" ")
+            .trim()
+            .lowercase()
+        if (combined.isBlank()) return false
+        return sensitivePatterns.any { it.containsMatchIn(combined) }
+    }
+
+    fun isSecureScreenContext(
+        packageName: String?,
+        screenSummary: String?,
+        uiTextTokens: List<String> = emptyList()
+    ): Boolean {
+        val pkgLower = packageName.orEmpty().lowercase()
+        if (pkgLower.contains("packageinstaller") ||
+            pkgLower.contains("vending") && screenSummary.orEmpty().lowercase().contains("install")
+        ) {
+            return true
+        }
+        val combined = buildString {
+            append(pkgLower)
+            append(' ')
+            append(screenSummary.orEmpty().lowercase())
+            if (uiTextTokens.isNotEmpty()) {
+                append(' ')
+                append(uiTextTokens.joinToString(" ").lowercase())
+            }
+        }
+        return secureScreenPatterns.any { it.containsMatchIn(combined) }
+    }
+}

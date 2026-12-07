@@ -33,6 +33,17 @@ sealed class PendingAction {
     data class CompleteTaskAction(val task: Task) : PendingAction()
     data class DeleteTaskAction(val task: Task) : PendingAction()
     data class RescheduleTaskAction(val task: Task, val newDate: String?, val newTime: String?) : PendingAction()
+    data class V2GoalAction(
+        val taskId: String,
+        val goal: String,
+        val routedIntent: com.taskscheduling.app.assistant.unified.RoutedIntent?,
+        val executor: suspend (String, (String) -> Unit) -> com.taskscheduling.app.v2.V2ExecutionResult
+    ) : PendingAction()
+    data class RuntimeStepConfirmationAction(
+        val taskId: String,
+        val prompt: String,
+        val deferred: kotlinx.coroutines.CompletableDeferred<Boolean>
+    ) : PendingAction()
 }
 
 /**
@@ -218,11 +229,71 @@ class OfflineAssistantController(
     var activeTaskId: String? = null
         private set
 
+    var confirmationTimeoutMs: Long = 60_000L
+    var clockMs: () -> Long = { System.currentTimeMillis() }
+
+    @Volatile
+    private var pendingConfirmationRequestedAtMs: Long = 0L
+
+    @Volatile
+    private var pendingConfirmationTaskId: String? = null
+
+    @Volatile
+    private var upfrontApprovedGoalForTask: Pair<String, String>? = null
+
+    private fun clearPendingConfirmationState(cancelRuntimeDeferred: Boolean = true) {
+        if (cancelRuntimeDeferred) {
+            (pendingAction as? PendingAction.RuntimeStepConfirmationAction)?.deferred?.complete(false)
+        }
+        pendingAction = null
+        confirmationGranted = false
+        pendingConfirmationRequestedAtMs = 0L
+        pendingConfirmationTaskId = null
+        upfrontApprovedGoalForTask = null
+    }
+
+    suspend fun requestRuntimeConfirmation(prompt: String): Boolean {
+        val tid = activeTaskId ?: "global"
+        if (!eventBus.isTaskValid(tid)) {
+            return false
+        }
+        val approvedUpfront = upfrontApprovedGoalForTask
+        if (approvedUpfront != null &&
+            approvedUpfront.first == tid &&
+            prompt.startsWith("Confirm goal-level sensitive action:", ignoreCase = true)
+        ) {
+            upfrontApprovedGoalForTask = null
+            return true
+        }
+        val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        clearPendingConfirmationState(cancelRuntimeDeferred = true)
+        pendingAction = PendingAction.RuntimeStepConfirmationAction(tid, prompt, deferred)
+        pendingConfirmationRequestedAtMs = clockMs()
+        pendingConfirmationTaskId = tid
+        confirmationGranted = false
+        setUiState(AssistantUiState.ConfirmationRequired(command = prompt, message = prompt))
+        val approved = try {
+            kotlinx.coroutines.withTimeoutOrNull(confirmationTimeoutMs) { deferred.await() } ?: false
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            deferred.complete(false)
+            false
+        } finally {
+            if ((pendingAction as? PendingAction.RuntimeStepConfirmationAction)?.deferred === deferred) {
+                pendingAction = null
+                confirmationGranted = false
+                pendingConfirmationRequestedAtMs = 0L
+                pendingConfirmationTaskId = null
+            }
+        }
+        return approved && eventBus.isTaskValid(tid)
+    }
+
     fun cancelActiveTask(reason: String = "User cancelled") {
         val tid = activeTaskId ?: "global"
         eventBus.markTaskCancelled(tid)
         eventBus.emit(tid, com.taskscheduling.app.assistant.unified.AssistantEventType.TASK_CANCELLED, mapOf("reason" to reason))
         stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.CANCELLING, tid, reason)
+        clearPendingConfirmationState(cancelRuntimeDeferred = true)
         executionJob?.cancel()
         automationEngine.stop()
         speechOutputManager?.stop()
@@ -462,8 +533,8 @@ class OfflineAssistantController(
             if (StopListeningResolver.isExplicitStopListening(trimmed)) {
                 AssistantLogger.i("Assistant", "[COMMAND_INTENT] STOP_LISTENING_DURING_CONFIRMATION: \"$trimmed\"")
                 updateDebugInfo(rawVoskJson, trimmed, normalized, "STOP_LISTENING", "TERMINATE")
-                pendingAction = null
-                confirmationGranted = false
+                activeTaskId?.let { eventBus.markTaskCancelled(it) }
+                clearPendingConfirmationState(cancelRuntimeDeferred = true)
                 executionJob?.cancel()
                 automationEngine.stop()
                 isContinuousListening = false
@@ -507,8 +578,8 @@ class OfflineAssistantController(
         if (StopListeningResolver.isStopListening(trimmed)) {
             AssistantLogger.i("Assistant", "[COMMAND_INTENT] STOP_LISTENING_GLOBAL: \"$trimmed\"")
             updateDebugInfo(rawVoskJson, trimmed, normalized, "STOP_LISTENING", "TERMINATE")
-            pendingAction = null
-            confirmationGranted = false
+            activeTaskId?.let { eventBus.markTaskCancelled(it) }
+            clearPendingConfirmationState(cancelRuntimeDeferred = true)
             executionJob?.cancel()
             automationEngine.stop()
             isContinuousListening = false
@@ -656,7 +727,7 @@ class OfflineAssistantController(
                 }
 
                 val openAppMatch = Regex("^(?:open|launch|start)\\s+(?:the\\s+)?(.+?)(?:\\s+app)?$", RegexOption.IGNORE_CASE).find(trimmed)
-                if (openAppMatch != null) {
+                if (openAppMatch != null && !routed.needsConfirmation && !SensitiveActionPolicy.isSensitiveGoal(trimmed)) {
                     val appQuery = openAppMatch.groupValues[1].trim()
                     val qLower = appQuery.lowercase()
                     val isSubScreenQuery = qLower != "settings" && (
@@ -681,7 +752,7 @@ class OfflineAssistantController(
                 }
                 val v2Exec = v2GoalExecutor
                 if (!isGreeting && v2Exec != null && !trimmed.contains("tasks", ignoreCase = true) && !trimmed.contains("task", ignoreCase = true)) {
-                    runV2GoalWithLiveChat(routed.actionRequest ?: trimmed, v2Exec, taskId, routed)
+                    handleV2ActionWithPolicy(taskId, routed.actionRequest ?: trimmed, routed, v2Exec)
                     return
                 }
                 stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.IDLE, taskId, "Greeting/fallback")
@@ -711,7 +782,14 @@ class OfflineAssistantController(
                 val query = resolution.workflowName ?: trimmed
                 val v2Exec = v2GoalExecutor
                 if (v2Exec != null) {
-                    runV2GoalWithLiveChat(trimmed, v2Exec)
+                    val taskId = java.util.UUID.randomUUID().toString()
+                    activeTaskId = taskId
+                    eventBus.startNewTask(taskId)
+                    stateMachine.beginTask(taskId)
+                    observability.startTrace(taskId, trimmed)
+                    conversationManager.recordUserTurn(trimmed, taskId)
+                    val routed = intentRouter.route(trimmed, awaitingConfirmation = false)
+                    handleV2ActionWithPolicy(taskId, routed.actionRequest ?: trimmed, routed, v2Exec)
                     return
                 }
                 AssistantLogger.w("Assistant", "[COMMAND_INTENT] WORKFLOW_NOT_FOUND: \"$query\" for \"$trimmed\"")
@@ -860,11 +938,33 @@ class OfflineAssistantController(
         }
     }
 
+    private fun handleV2ActionWithPolicy(
+        taskId: String,
+        goal: String,
+        routed: com.taskscheduling.app.assistant.unified.RoutedIntent,
+        v2Exec: suspend (String, (String) -> Unit) -> com.taskscheduling.app.v2.V2ExecutionResult
+    ) {
+        val requiresConfirmation = routed.needsConfirmation || SensitiveActionPolicy.isSensitiveGoal(goal)
+        if (requiresConfirmation) {
+            clearPendingConfirmationState(cancelRuntimeDeferred = true)
+            pendingAction = PendingAction.V2GoalAction(taskId, goal, routed, v2Exec)
+            pendingConfirmationRequestedAtMs = clockMs()
+            pendingConfirmationTaskId = taskId
+            confirmationGranted = false
+            val promptMsg = "Sensitive action detected: \"$goal\".\nDo you want me to proceed?"
+            stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.IDLE, taskId, "Awaiting confirmation")
+            setUiState(AssistantUiState.ConfirmationRequired(command = goal, message = promptMsg))
+            return
+        }
+        runV2GoalWithLiveChat(goal, v2Exec, taskId, routed, boundApproval = null)
+    }
+
     private fun runV2GoalWithLiveChat(
         goal: String,
         executor: suspend (String, (String) -> Unit) -> com.taskscheduling.app.v2.V2ExecutionResult,
         taskId: String = java.util.UUID.randomUUID().toString(),
-        routedIntent: com.taskscheduling.app.assistant.unified.RoutedIntent? = null
+        routedIntent: com.taskscheduling.app.assistant.unified.RoutedIntent? = null,
+        boundApproval: BoundConfirmationApproval? = null
     ) {
         executionJob?.cancel()
         activeTaskId = taskId
@@ -873,6 +973,27 @@ class OfflineAssistantController(
         executionJob = coroutineScope.launch {
             val lang = routedIntent?.language ?: intentRouter.detectLanguage(goal)
             val intentObj = routedIntent ?: intentRouter.route(goal)
+
+            // Final execution-boundary security check (fail closed)
+            val requiresApproval = intentObj.needsConfirmation || SensitiveActionPolicy.isSensitiveGoal(goal)
+            if (requiresApproval) {
+                val approved = boundApproval?.tryConsume(
+                    expectedTaskId = taskId,
+                    expectedGoal = goal,
+                    nowMs = clockMs(),
+                    isTaskCancelled = !eventBus.isTaskValid(taskId)
+                ) == true
+                if (!approved) {
+                    upfrontApprovedGoalForTask = null
+                    val blockedMsg = "Execution blocked: explicit, non-expired confirmation is required for this sensitive action."
+                    addChatMessage(isUser = false, text = blockedMsg)
+                    observability.finishTrace(taskId, com.taskscheduling.app.assistant.unified.ExecutionStatus.FAILED)
+                    stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.ERROR, taskId, "Confirmation required")
+                    setUiState(AssistantUiState.Error(blockedMsg))
+                    return@launch
+                }
+                upfrontApprovedGoalForTask = taskId to goal.trim().lowercase()
+            }
 
             stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.ACKNOWLEDGING, taskId, "Stage 1 Ack")
             val ack = responseGenerator.generateAcknowledgement(taskId, goal, intentObj)
@@ -953,6 +1074,7 @@ class OfflineAssistantController(
             }
 
             observability.finishTrace(taskId, execStatus)
+            upfrontApprovedGoalForTask = null
             stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.IDLE, taskId, "Finished")
 
             if (result.success) {
@@ -1192,6 +1314,18 @@ class OfflineAssistantController(
 
     fun confirmPendingAction(): Job? {
         val action = pendingAction ?: return null
+        val now = clockMs()
+        if (pendingConfirmationRequestedAtMs > 0L && (now - pendingConfirmationRequestedAtMs) > confirmationTimeoutMs) {
+            clearPendingConfirmationState(cancelRuntimeDeferred = true)
+            setUiState(AssistantUiState.Error("Confirmation expired. Please issue the command again."))
+            return null
+        }
+        val boundTid = pendingConfirmationTaskId
+        if (boundTid != null && !eventBus.isTaskValid(boundTid)) {
+            clearPendingConfirmationState(cancelRuntimeDeferred = true)
+            setUiState(AssistantUiState.Cancelled("Execution cancelled."))
+            return null
+        }
         confirmationGranted = true
         val job = when (action) {
             is PendingAction.WorkflowAction -> {
@@ -1202,6 +1336,30 @@ class OfflineAssistantController(
             is PendingAction.DirectDeviceAction -> {
                 setUiState(AssistantUiState.UserConfirmed(intent = action.intent))
                 executeConfirmedDirectAction(action.intent)
+                null
+            }
+            is PendingAction.V2GoalAction -> {
+                if (!eventBus.isTaskValid(action.taskId)) {
+                    clearPendingConfirmationState(cancelRuntimeDeferred = true)
+                    setUiState(AssistantUiState.Cancelled("Execution cancelled."))
+                    return null
+                }
+                val approval = BoundConfirmationApproval(
+                    taskId = action.taskId,
+                    normalizedGoal = action.goal.trim().lowercase(),
+                    grantedAtMs = now,
+                    expiresAtMs = now + confirmationTimeoutMs
+                )
+                clearPendingConfirmationState(cancelRuntimeDeferred = false)
+                runV2GoalWithLiveChat(action.goal, action.executor, action.taskId, action.routedIntent, approval)
+                executionJob
+            }
+            is PendingAction.RuntimeStepConfirmationAction -> {
+                pendingAction = null
+                confirmationGranted = false
+                pendingConfirmationRequestedAtMs = 0L
+                pendingConfirmationTaskId = null
+                action.deferred.complete(eventBus.isTaskValid(action.taskId))
                 null
             }
             is PendingAction.SaveTaskDraftAction -> {
@@ -1433,8 +1591,8 @@ class OfflineAssistantController(
 
     fun cancelPendingAction() {
         val wasActive = pendingAction != null || executionJob?.isActive == true
-        pendingAction = null
-        confirmationGranted = false
+        activeTaskId?.let { eventBus.markTaskCancelled(it) }
+        clearPendingConfirmationState(cancelRuntimeDeferred = true)
         executionJob?.cancel()
         automationEngine.stop()
         if (wasActive) {
@@ -1458,10 +1616,10 @@ class OfflineAssistantController(
     }
 
     fun stopExecution() {
+        activeTaskId?.let { eventBus.markTaskCancelled(it) }
         automationEngine.stop()
         executionJob?.cancel()
-        pendingAction = null
-        confirmationGranted = false
+        clearPendingConfirmationState(cancelRuntimeDeferred = true)
         _uiState.value = AssistantUiState.Error("Execution stopped by user.")
     }
 
