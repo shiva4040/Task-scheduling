@@ -12,8 +12,8 @@ android {
         applicationId = "com.taskscheduling.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "2.2.14"
+        versionCode = 18
+        versionName = "2.2.15"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {

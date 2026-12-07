@@ -13,8 +13,8 @@ import java.net.URL
  * closed-loop planning, gesture coordinate generation, and outcome verification.
  */
 class DirectGeminiClient(
-    private val connectTimeoutMs: Int = 15000,
-    private val readTimeoutMs: Int = 45000,
+    private val connectTimeoutMs: Int = 60_000,
+    private val readTimeoutMs: Int = 600_000,
     private val defaultModel: String = DEFAULT_GEMINI_MODEL
 ) {
 
