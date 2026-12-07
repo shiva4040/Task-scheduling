@@ -511,7 +511,21 @@ fun SettingsScreen(
                                     }
                                     updateStatus = "Latest available: $tag"
                                 } catch (_: Exception) {
-                                    updateStatus = "Could not check (offline)"
+                                    // Fallback to GitHub web redirect when api.github.com is rate-limited
+                                    try {
+                                        val webConn = (java.net.URL("https://github.com/shiva4040/Task-scheduling/releases/latest").openConnection() as java.net.HttpURLConnection).apply {
+                                            instanceFollowRedirects = false
+                                            connectTimeout = 5000
+                                            readTimeout = 5000
+                                        }
+                                        val loc = webConn.getHeaderField("Location").orEmpty()
+                                        webConn.disconnect()
+                                        val tag = loc.substringAfterLast("/tag/", "").ifBlank { "latest" }
+                                        latestApkUrl = "https://github.com/shiva4040/Task-scheduling/releases/latest/download/TaskScheduling.apk"
+                                        updateStatus = if (tag != "latest") "Latest available: $tag" else "Ready to download latest APK"
+                                    } catch (_: Exception) {
+                                        updateStatus = "Could not check (offline)"
+                                    }
                                 }
                             }
                         }

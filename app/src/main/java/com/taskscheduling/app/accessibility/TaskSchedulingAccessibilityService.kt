@@ -427,7 +427,7 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
     /**
      * Captures the current screen as a compressed JPEG base64 string (Android 11+ / API 30+).
      */
-    suspend fun takeScreenshotBase64(maxWidth: Int = 1080, quality: Int = 75): String? {
+    suspend fun takeScreenshotBase64(maxWidth: Int = 1080, quality: Int = 60): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val deferred = CompletableDeferred<String?>()
         val handler = Handler(Looper.getMainLooper())

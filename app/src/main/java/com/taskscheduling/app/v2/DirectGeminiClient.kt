@@ -13,8 +13,8 @@ import java.net.URL
  * closed-loop planning, gesture coordinate generation, and outcome verification.
  */
 class DirectGeminiClient(
-    private val connectTimeoutMs: Int = 8000,
-    private val readTimeoutMs: Int = 25000,
+    private val connectTimeoutMs: Int = 15000,
+    private val readTimeoutMs: Int = 45000,
     private val defaultModel: String = DEFAULT_GEMINI_MODEL
 ) {
 
@@ -173,12 +173,20 @@ class DirectGeminiClient(
             readTimeout = readTimeoutMs
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
         }
-        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-
-        val code = conn.responseCode
-        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader()?.readText().orEmpty()
-        conn.disconnect()
+        val code: Int
+        val body: String
+        try {
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            code = conn.responseCode
+            body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.readText().orEmpty()
+        } catch (e: java.net.SocketTimeoutException) {
+            throw RetryableGeminiException("Gemini API timeout ($model): ${e.message}")
+        } catch (e: java.io.IOException) {
+            throw RetryableGeminiException("Gemini API network error ($model): ${e.message}")
+        } finally {
+            conn.disconnect()
+        }
         if (code in listOf(404, 429, 500, 502, 503, 504) ||
             body.contains("high demand", ignoreCase = true) ||
             body.contains("UNAVAILABLE", ignoreCase = true) ||
