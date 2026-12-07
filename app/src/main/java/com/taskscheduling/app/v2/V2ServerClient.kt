@@ -112,7 +112,9 @@ data class V2PlanWorkflowResult(
     val executionMode: String,
     val requiresConfirmation: Boolean,
     val steps: List<V2PlannedStep>,
-    val engineUsed: String
+    val engineUsed: String,
+    val isConversational: Boolean = false,
+    val chatReply: String? = null
 )
 
 /**
@@ -215,7 +217,9 @@ class V2ServerClient(
                 executionMode = resp.optString("execution_mode", executionMode),
                 requiresConfirmation = resp.optBoolean("requires_confirmation", false),
                 steps = steps,
-                engineUsed = resp.optString("engine_used", "local_hybrid")
+                engineUsed = resp.optString("engine_used", "local_hybrid"),
+                isConversational = resp.optBoolean("is_conversational", false),
+                chatReply = if (resp.isNull("chat_reply")) null else resp.optString("chat_reply").takeIf { it.isNotBlank() }
             )
         }
     }

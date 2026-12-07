@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.Accessibility
@@ -233,6 +234,7 @@ fun SettingsScreen(
                         botRepo.updatePreferences(botPrefs.copy(geminiApiKey = it.trim(), v2ModelMode = "direct_gemini"))
                     },
                     label = { Text("Gemini API Key (Direct Mode - No Server)") },
+                    visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

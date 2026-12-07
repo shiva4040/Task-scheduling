@@ -419,8 +419,8 @@ class OfflineAssistantController(
         AssistantLogger.i("Assistant", "[VOICE_TEXT] \"$trimmed\"")
         AssistantLogger.i("Assistant", "[COMMAND_RESOLVER] raw=\"$trimmed\", normalized=\"$normalized\"")
 
-        // Reject non-English or unreliable transcripts
-        if (com.taskscheduling.app.voice.EnglishSpeechValidator.isNonEnglishOrUnreliable(trimmed)) {
+        // Reject non-English or unreliable transcripts only when v2 AI server executor is unavailable
+        if (v2GoalExecutor == null && com.taskscheduling.app.voice.EnglishSpeechValidator.isNonEnglishOrUnreliable(trimmed)) {
             AssistantLogger.w("Assistant", "[ENGLISH_ENFORCEMENT] Rejected non-English or unreliable transcript: \"$trimmed\"")
             val rejectionMsg = com.taskscheduling.app.voice.EnglishSpeechValidator.REJECTION_MESSAGE
             addChatMessage(isUser = false, text = rejectionMsg)
@@ -597,8 +597,18 @@ class OfflineAssistantController(
                 val openAppMatch = Regex("^(?:open|launch|start)\\s+(?:the\\s+)?(.+?)(?:\\s+app)?$", RegexOption.IGNORE_CASE).find(trimmed)
                 if (openAppMatch != null) {
                     val appQuery = openAppMatch.groupValues[1].trim()
+                    val qLower = appQuery.lowercase()
+                    val isSubScreenQuery = qLower != "settings" && (
+                        qLower.contains("setting") || qLower.contains("option") ||
+                            qLower.contains("information") || qLower.contains("feature") ||
+                            qLower.contains("style") || qLower.contains("tablet") ||
+                            qLower.contains("usage") || qLower.contains("permission") ||
+                            qLower.contains("access") || qLower.contains("shortcut") ||
+                            qLower.contains("hotspot") || qLower.contains("connected") ||
+                            qLower.contains("default") || qLower.contains("folder")
+                    )
                     val svc = com.taskscheduling.app.accessibility.TaskSchedulingAccessibilityService.instance
-                    if (svc != null && svc.launchInstalledAppByName(appQuery)) {
+                    if (!isSubScreenQuery && svc != null && svc.launchInstalledAppByName(appQuery)) {
                         addChatMessage(isUser = false, text = "Opened $appQuery via command.")
                         setUiState(AssistantUiState.TaskActionCompleted("Opened $appQuery."))
                         return
@@ -784,16 +794,21 @@ class OfflineAssistantController(
             }
 
             if (result.success) {
-                val summary = "${result.message} (${result.stepsExecuted} steps)"
-                addChatMessage(isUser = false, text = "Done: $summary")
-                setUiState(
-                    AssistantUiState.Completed(
-                        workflowName = goal,
-                        completedSteps = result.stepsExecuted,
-                        totalSteps = result.stepsExecuted,
-                        message = summary
+                if (result.stepsExecuted == 0 && !result.usedCachedWorkflow && result.verifiedAtEnd) {
+                    addChatMessage(isUser = false, text = result.message)
+                    setUiState(AssistantUiState.Speaking(result.message))
+                } else {
+                    val summary = "${result.message} (${result.stepsExecuted} steps)"
+                    addChatMessage(isUser = false, text = "Done: $summary")
+                    setUiState(
+                        AssistantUiState.Completed(
+                            workflowName = goal,
+                            completedSteps = result.stepsExecuted,
+                            totalSteps = result.stepsExecuted,
+                            message = summary
+                        )
                     )
-                )
+                }
             } else {
                 addChatMessage(isUser = false, text = "Stopped: ${result.message}")
                 setUiState(AssistantUiState.Error(result.message))
