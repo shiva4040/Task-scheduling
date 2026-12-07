@@ -217,14 +217,17 @@ class DirectGeminiClient(
         usedVision: Boolean
     ): V2PlannedStep {
         val actionType = json.optString("action_type", "WAIT").uppercase()
-        val isDone = json.optBoolean("is_done", false) || actionType == "DONE"
+        val isConversational = json.optBoolean("is_conversational", false) || actionType == "CHAT_REPLY"
+        val isDone = json.optBoolean("is_done", false) || actionType == "DONE" || isConversational
         val targetEl = json.optString("target_element", "").takeIf { it.isNotBlank() && it != "null" }
         val textIn = json.optString("text_input", "").takeIf { it.isNotBlank() && it != "null" }
         val endX = if (json.has("end_x") && !json.isNull("end_x")) json.optInt("end_x") else null
         val endY = if (json.has("end_y") && !json.isNull("end_y")) json.optInt("end_y") else null
+        val chatReply = json.optString("chat_reply", "").takeIf { it.isNotBlank() && it != "null" }
+        val explanation = chatReply ?: json.optString("explanation", "")
 
         return V2PlannedStep(
-            actionType = actionType,
+            actionType = if (isConversational) "CHAT_REPLY" else actionType,
             x = json.optInt("x", 0),
             y = json.optInt("y", 0),
             endX = endX,
@@ -233,7 +236,7 @@ class DirectGeminiClient(
             durationMs = json.optLong("duration_ms", 300L),
             waitAfterMs = json.optLong("wait_after_ms", 1200L),
             label = json.optString("label", actionType),
-            explanation = json.optString("explanation", ""),
+            explanation = explanation,
             targetElement = targetEl,
             confidence = json.optDouble("confidence", 0.9).toFloat(),
             isDone = isDone,
@@ -299,10 +302,12 @@ Allowed action_type values:
 - BACK
 - HOME
 - WAIT (wait_after_ms)
+- CHAT_REPLY (set is_conversational=true and chat_reply="..." if the user is asking a question, chatting, or asking about what is on the screen rather than requesting a UI tap/swipe)
 - DONE (set is_done=true when the user's goal is already visible/completed on screen)
 
 Rules:
-1. If the goal is already completed on the current screen, return action_type="DONE" and is_done=true.
+1. If the user is asking a question or conversational message (not a UI action), return action_type="CHAT_REPLY", is_conversational=true, and put your helpful answer in "chat_reply".
+2. If the goal is already completed on the current screen, return action_type="DONE" and is_done=true.
 2. Prefer exact node center coordinates (x, y) from the UI nodes or visual element centers from the screenshot.
 3. For scrolling a list or finding off-screen items, use SWIPE_UP (e.g., x=${deviceContext.screenWidth / 2}, y=${(deviceContext.screenHeight * 0.72).toInt()}, end_x=${deviceContext.screenWidth / 2}, end_y=${(deviceContext.screenHeight * 0.28).toInt()}).
 4. Respond ONLY with a single JSON object matching this schema:

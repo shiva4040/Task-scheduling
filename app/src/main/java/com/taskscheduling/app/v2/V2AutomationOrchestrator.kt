@@ -675,6 +675,18 @@ class V2AutomationOrchestrator(
                 }
             }
 
+            if (planned.actionType == "CHAT_REPLY") {
+                val reply = planned.explanation.ifBlank { planned.label }.ifBlank { "Done." }
+                return V2ExecutionResult(
+                    success = true,
+                    usedCachedWorkflow = false,
+                    verifiedAtEnd = true,
+                    revisedWorkflow = existingWorkflowId != null,
+                    stepsExecuted = recordedSteps.size,
+                    message = reply
+                )
+            }
+
             if (planned.isDone || planned.actionType == "DONE") {
                 break
             }
@@ -822,26 +834,10 @@ class V2AutomationOrchestrator(
         val recordedSteps = mutableListOf<WorkflowStep>()
         val history = mutableListOf<V2StepHistoryItem>()
 
-        onStatusUpdate?.invoke("Gemini API + Accessibility: returning to Home screen...")
-        deviceDriver.performHome()
-        val homeStep = WorkflowStep(
-            id = UUID.randomUUID().toString(),
-            order = 1,
-            type = ActionType.HOME,
-            description = "Go to Home Screen",
-            stepNumber = 1,
-            label = "Go to Home Screen",
-            actionType = ActionType.HOME,
-            isVerified = true
-        )
-        recordedSteps.add(homeStep)
-        history.add(V2StepHistoryItem(1, ActionType.HOME.name, homeStep.label, 0, 0, null))
-        delay(450L)
-
         var repeatCount = 0
         var lastSignature = ""
 
-        for (stepIdx in 2..(maxSteps + 1)) {
+        for (stepIdx in 1..maxSteps) {
             onStatusUpdate?.invoke("Gemini API analyzing screenshot & UI tree (Step $stepIdx)...")
             val nodes = deviceDriver.captureUiNodes()
             val screenshot = deviceDriver.captureScreenshotBase64()
@@ -866,6 +862,18 @@ class V2AutomationOrchestrator(
                     revisedWorkflow = existingWorkflowId != null,
                     stepsExecuted = recordedSteps.size,
                     message = "Gemini API error: ${err.message}"
+                )
+            }
+
+            if (planned.actionType == "CHAT_REPLY") {
+                val reply = planned.explanation.ifBlank { planned.label }.ifBlank { "Done." }
+                return V2ExecutionResult(
+                    success = true,
+                    usedCachedWorkflow = false,
+                    verifiedAtEnd = true,
+                    revisedWorkflow = existingWorkflowId != null,
+                    stepsExecuted = recordedSteps.size,
+                    message = reply
                 )
             }
 
