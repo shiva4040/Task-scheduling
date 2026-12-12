@@ -111,6 +111,46 @@ class AccessibilityV2DeviceDriver(
     override fun getActivePackageName(): String? = service.rootInActiveWindow?.packageName?.toString()
 }
 
+enum class V2ExecutionState {
+    READY,
+    READING,
+    PLANNING,
+    ACTING,
+    CHECKING,
+    PAUSED,
+    STOPPED,
+    RECONNECTING,
+    DONE
+}
+
+enum class V2OutcomeStatus {
+    SUCCESS,
+    FAILED,
+    UNCERTAIN,
+    BLOCKED,
+    PAUSED,
+    CANCELLED
+}
+
+enum class CheckpointState {
+    PENDING,
+    ACKNOWLEDGED,
+    UNCERTAIN,
+    FAILED
+}
+
+data class PendingInputCheckpoint(
+    val actionId: String,
+    val stepNumber: Int,
+    val actionType: String,
+    val targetElement: String?,
+    val x: Int,
+    val y: Int,
+    val nonIdempotent: Boolean,
+    val state: CheckpointState,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
 data class V2ExecutionResult(
     val success: Boolean,
     val usedCachedWorkflow: Boolean,
@@ -119,7 +159,10 @@ data class V2ExecutionResult(
     val stepsExecuted: Int,
     val workflowId: String? = null,
     val message: String,
-    val taskId: String = UUID.randomUUID().toString()
+    val taskId: String = UUID.randomUUID().toString(),
+    val outcomeStatus: V2OutcomeStatus = if (success) V2OutcomeStatus.SUCCESS else V2OutcomeStatus.FAILED,
+    val checkpointsRecorded: Int = 0,
+    val uncertainActionId: String? = null
 )
 
 /**
@@ -141,6 +184,131 @@ class V2AutomationOrchestrator(
     private val directGeminiClient: DirectGeminiClient = DirectGeminiClient(),
     private val confirmationProvider: (suspend (String) -> Boolean)? = null
 ) {
+    private val _executionState = kotlinx.coroutines.flow.MutableStateFlow(V2ExecutionState.READY)
+    val executionState: kotlinx.coroutines.flow.StateFlow<V2ExecutionState> = _executionState
+
+    private val taskRevision = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var paused = false
+    @Volatile private var cancelled = false
+
+    private val _checkpoints = mutableListOf<PendingInputCheckpoint>()
+    val checkpoints: List<PendingInputCheckpoint>
+        get() = synchronized(_checkpoints) { _checkpoints.toList() }
+
+    private fun transitionState(state: V2ExecutionState) {
+        _executionState.value = state
+    }
+
+    fun pause() {
+        paused = true
+        transitionState(V2ExecutionState.PAUSED)
+    }
+
+    fun resume() {
+        paused = false
+        if (!cancelled) {
+            transitionState(V2ExecutionState.READY)
+        }
+    }
+
+    fun cancel() {
+        cancelled = true
+        paused = false
+        taskRevision.incrementAndGet()
+        transitionState(V2ExecutionState.STOPPED)
+    }
+
+    private suspend fun ensureActiveRun(
+        expectedRevision: Long,
+        onStatusUpdate: ((String) -> Unit)?
+    ): V2OutcomeStatus? {
+        if (cancelled || taskRevision.get() != expectedRevision) {
+            transitionState(V2ExecutionState.STOPPED)
+            return V2OutcomeStatus.CANCELLED
+        }
+        while (paused) {
+            transitionState(V2ExecutionState.PAUSED)
+            onStatusUpdate?.invoke("Paused; waiting for resume or stop...")
+            delay(150L)
+            if (cancelled || taskRevision.get() != expectedRevision) {
+                transitionState(V2ExecutionState.STOPPED)
+                return V2OutcomeStatus.CANCELLED
+            }
+        }
+        return null
+    }
+
+    private fun isNonIdempotentAction(step: WorkflowStep): Boolean {
+        if (step.actionType == ActionType.TEXT_INPUT) return true
+        if (step.actionType != ActionType.TAP && step.actionType != ActionType.LONG_PRESS) return false
+        val text = "${step.label} ${step.targetElement.orEmpty()}".lowercase()
+        return listOf("send", "pay", "confirm", "submit", "delete", "remove", "save", "post", "transfer")
+            .any { text.contains(it) }
+    }
+
+    private fun recordCheckpoint(cp: PendingInputCheckpoint) {
+        synchronized(_checkpoints) { _checkpoints.add(cp) }
+    }
+
+    private fun updateCheckpointState(actionId: String, newState: CheckpointState) {
+        synchronized(_checkpoints) {
+            val idx = _checkpoints.indexOfLast { it.actionId == actionId }
+            if (idx >= 0) {
+                _checkpoints[idx] = _checkpoints[idx].copy(state = newState)
+            }
+        }
+    }
+
+    private suspend fun executeStepWithCheckpoint(step: WorkflowStep): Pair<Boolean, PendingInputCheckpoint> {
+        val actionId = UUID.randomUUID().toString()
+        val nonIdempotent = isNonIdempotentAction(step)
+        val cp = PendingInputCheckpoint(
+            actionId = actionId,
+            stepNumber = step.stepNumber,
+            actionType = step.actionType.name,
+            targetElement = step.targetElement,
+            x = step.startX,
+            y = step.startY,
+            nonIdempotent = nonIdempotent,
+            state = CheckpointState.PENDING
+        )
+        recordCheckpoint(cp)
+        transitionState(V2ExecutionState.ACTING)
+        return try {
+            val ok = deviceDriver.executeStep(step)
+            val finalState = when {
+                ok -> CheckpointState.ACKNOWLEDGED
+                nonIdempotent -> CheckpointState.UNCERTAIN
+                else -> CheckpointState.FAILED
+            }
+            updateCheckpointState(actionId, finalState)
+            ok to cp.copy(state = finalState)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            updateCheckpointState(actionId, CheckpointState.FAILED)
+            throw e
+        } catch (_: Throwable) {
+            val errState = if (nonIdempotent) CheckpointState.UNCERTAIN else CheckpointState.FAILED
+            updateCheckpointState(actionId, errState)
+            false to cp.copy(state = errState)
+        }
+    }
+
+    private fun findSafeNegativePermissionButton(nodes: List<V2UiNode>): V2UiNode? {
+        val hasAllow = nodes.any { n ->
+            val t = "${n.text} ${n.contentDesc}".trim().lowercase()
+            t == "allow" || t.startsWith("while using") || t.startsWith("only this time")
+        }
+        if (!hasAllow) return null
+        return nodes.firstOrNull { n ->
+            val t = "${n.text} ${n.contentDesc}".trim().lowercase()
+            n.clickable && (t == "don't allow" || t == "dont allow" || t == "deny" || t == "not now" || t == "cancel")
+        }
+    }
+
+    private fun hasPasswordField(nodes: List<V2UiNode>): Boolean = nodes.any { n ->
+        val combined = "${n.text} ${n.contentDesc} ${n.resourceId}".lowercase()
+        combined.contains("password") || combined.contains("passcode") || combined.contains("enter pin") || combined.contains("cvv")
+    }
 
     private fun isDirectGeminiMode(): Boolean {
         val mode = modelModeProvider().lowercase()
@@ -176,11 +344,11 @@ class V2AutomationOrchestrator(
             isSecureScreen = isSecure
         )
         val isGoalSensitive = com.taskscheduling.app.assistant.SensitiveActionPolicy.isSensitiveGoal(goal)
-        if (!isStepSensitive && !isGoalSensitive) {
+        if (!isStepSensitive) {
             return true
         }
         val provider = confirmationProvider ?: return false // Fail closed when provider is unavailable
-        val prompt = if (isGoalLevel && !isStepSensitive) {
+        val prompt = if (isGoalLevel || !isStepSensitive) {
             "Confirm goal-level sensitive action: $goal"
         } else {
             "Confirm sensitive action ($stepLabel) for: $goal"
@@ -205,6 +373,9 @@ class V2AutomationOrchestrator(
         maxSteps: Int = 10,
         onStatusUpdate: ((String) -> Unit)? = null
     ): V2ExecutionResult {
+        cancelled = false
+        val runRevision = taskRevision.incrementAndGet()
+        transitionState(V2ExecutionState.READING)
         val cached = findMatchingCachedWorkflow(goal)
 
         // Fast Path: Replay locally recorded steps immediately (works offline too!)
@@ -217,24 +388,109 @@ class V2AutomationOrchestrator(
             if (!cachedGoalApproved) {
                 return blockedResult(revisedWorkflow = false, stepsExecuted = 0)
             }
+            val currentCtx = deviceDriver.collectDeviceContext()
+            val currentProfile = DeviceProfile(
+                manufacturer = currentCtx.manufacturer,
+                model = currentCtx.model,
+                androidVersion = currentCtx.androidVersion,
+                apiLevel = currentCtx.apiLevel,
+                screenWidth = currentCtx.screenWidth,
+                screenHeight = currentCtx.screenHeight
+            )
+            val compat = com.taskscheduling.app.assistant.unified.WorkflowMemoryCompatibility.checkCompatibility(cached, currentProfile)
+            if (!compat.compatible && aiAgentEnabledProvider()) {
+                onStatusUpdate?.invoke("Workflow recorded on different device (${compat.reason}); switching to AI learning...")
+                return runDiscoveryAndSave(goal, maxSteps, existingWorkflowId = cached.id, onStatusUpdate = onStatusUpdate)
+            }
             onStatusUpdate?.invoke("Running recorded '${cached.name}' (${cached.steps.size} steps)...")
             var executed = 0
             for (step in cached.steps) {
+                ensureActiveRun(runRevision, onStatusUpdate)?.let { cancelOutcome ->
+                    return V2ExecutionResult(
+                        success = false,
+                        usedCachedWorkflow = true,
+                        verifiedAtEnd = false,
+                        revisedWorkflow = false,
+                        stepsExecuted = executed,
+                        workflowId = cached.id,
+                        message = "Execution cancelled by user/revision change.",
+                        outcomeStatus = cancelOutcome,
+                        checkpointsRecorded = checkpoints.size
+                    )
+                }
+                val liveNodes = deviceDriver.captureUiNodes()
+                if (hasPasswordField(liveNodes) && !requireBoundaryConfirmation(
+                        goal = goal,
+                        stepLabel = "Password field detected",
+                        actionType = step.actionType.name,
+                        targetElement = step.targetElement,
+                        uiNodes = liveNodes,
+                        activePackage = deviceDriver.getActivePackageName()
+                    )
+                ) {
+                    return blockedResult(revisedWorkflow = false, stepsExecuted = executed).copy(
+                        outcomeStatus = V2OutcomeStatus.BLOCKED,
+                        checkpointsRecorded = checkpoints.size
+                    )
+                }
+                val resolvedStep = if (liveNodes.isNotEmpty() && !step.targetElement.isNullOrBlank()) {
+                    com.taskscheduling.app.assistant.unified.WorkflowMemoryCompatibility.resolveStepSemantically(step, liveNodes)
+                        ?: run {
+                            if (aiAgentEnabledProvider()) {
+                                onStatusUpdate?.invoke("Saved target '${step.targetElement}' shifted/missing; re-learning...")
+                                return runDiscoveryAndSave(goal, maxSteps, existingWorkflowId = cached.id, onStatusUpdate = onStatusUpdate)
+                            }
+                            step
+                        }
+                } else {
+                    step
+                }
                 val stepApproved = requireBoundaryConfirmation(
                     goal = goal,
-                    stepLabel = step.label.ifBlank { step.description },
-                    actionType = step.actionType.name,
-                    targetElement = step.targetElement,
-                    expectedScreen = step.targetScreen,
-                    textInput = step.textInput
+                    stepLabel = resolvedStep.label.ifBlank { resolvedStep.description },
+                    actionType = resolvedStep.actionType.name,
+                    targetElement = resolvedStep.targetElement,
+                    expectedScreen = resolvedStep.targetScreen,
+                    textInput = resolvedStep.textInput,
+                    uiNodes = liveNodes,
+                    activePackage = deviceDriver.getActivePackageName()
                 )
                 if (!stepApproved) {
-                    return blockedResult(revisedWorkflow = false, stepsExecuted = executed)
+                    return blockedResult(revisedWorkflow = false, stepsExecuted = executed).copy(
+                        outcomeStatus = V2OutcomeStatus.BLOCKED,
+                        checkpointsRecorded = checkpoints.size
+                    )
                 }
-                val ok = deviceDriver.executeStep(step)
+                var (ok, cp) = executeStepWithCheckpoint(resolvedStep)
+                if (!ok && cp.state == CheckpointState.UNCERTAIN) {
+                    return V2ExecutionResult(
+                        success = false,
+                        usedCachedWorkflow = true,
+                        verifiedAtEnd = false,
+                        revisedWorkflow = false,
+                        stepsExecuted = executed,
+                        workflowId = cached.id,
+                        message = "Uncertain outcome for non-idempotent step '${resolvedStep.label}'; paused without replay.",
+                        outcomeStatus = V2OutcomeStatus.UNCERTAIN,
+                        checkpointsRecorded = checkpoints.size,
+                        uncertainActionId = cp.actionId
+                    )
+                }
+                if (!ok) {
+                    // Bounded recovery (1 retry after re-observing UI)
+                    delay(350L)
+                    val retryNodes = deviceDriver.captureUiNodes()
+                    val retryStep = if (retryNodes.isNotEmpty() && !resolvedStep.targetElement.isNullOrBlank()) {
+                        com.taskscheduling.app.assistant.unified.WorkflowMemoryCompatibility.resolveStepSemantically(resolvedStep, retryNodes) ?: resolvedStep
+                    } else {
+                        resolvedStep
+                    }
+                    val retryRes = executeStepWithCheckpoint(retryStep)
+                    ok = retryRes.first
+                }
                 if (!ok) break
                 executed++
-                delay(step.waitAfter.coerceIn(150L, 1500L))
+                delay(resolvedStep.waitAfter.coerceIn(150L, 1500L))
             }
 
             // End-of-action verification (only at the end of the action, not every step)
@@ -318,7 +574,8 @@ class V2AutomationOrchestrator(
         goal: String,
         maxSteps: Int,
         existingWorkflowId: String?,
-        onStatusUpdate: ((String) -> Unit)?
+        onStatusUpdate: ((String) -> Unit)?,
+        runRevision: Long = taskRevision.get()
     ): V2ExecutionResult {
         val deviceCtx = deviceDriver.collectDeviceContext()
         val recordedSteps = mutableListOf<WorkflowStep>()
@@ -337,16 +594,22 @@ class V2AutomationOrchestrator(
             )
         }
 
-        // 1. Fetch complete structured API plan first (Gemini / OpenAI / Hybrid)
-        val apiPlan = serverClient.planWorkflow(
-            serverUrl = serverUrlProvider(),
-            goal = goal,
-            deviceContext = deviceCtx,
-            executionMode = speedMode.name.lowercase(),
-            preferredMode = modelModeProvider(),
-            maxSteps = maxSteps,
-            apiToken = serverTokenProvider()
-        ).getOrNull()
+        val isLocalVlmMode = modelModeProvider().equals("local_vlm", ignoreCase = true)
+
+        // 1. Fetch complete structured API plan first (skip blind upfront plan in local_vlm mode so OmniParser+Qwen observes live screens)
+        val apiPlan = if (isLocalVlmMode) {
+            null
+        } else {
+            serverClient.planWorkflow(
+                serverUrl = serverUrlProvider(),
+                goal = goal,
+                deviceContext = deviceCtx,
+                executionMode = speedMode.name.lowercase(),
+                preferredMode = modelModeProvider(),
+                maxSteps = maxSteps,
+                apiToken = serverTokenProvider()
+            ).getOrNull()
+        }
 
         if (apiPlan != null && apiPlan.isConversational && !apiPlan.chatReply.isNullOrBlank()) {
             return V2ExecutionResult(
@@ -359,7 +622,12 @@ class V2AutomationOrchestrator(
             )
         }
 
-        if (apiPlan != null && apiPlan.steps.isNotEmpty()) {
+        val planValidation = apiPlan?.let { V2PlanValidator.validatePlan(it) }
+        if (apiPlan != null && planValidation?.isValid == false) {
+            onStatusUpdate?.invoke("Rejected malformed upfront plan (${planValidation.reason}); switching to step-by-step observation...")
+        }
+
+        if (apiPlan != null && planValidation?.isValid == true && apiPlan.steps.isNotEmpty()) {
             // Show ONLY the API-returned steps first in popup & chat
             val planText = apiPlan.steps.joinToString("\n") { s ->
                 val target = s.targetUiElement ?: s.targetElement ?: s.expectedScreen
@@ -397,6 +665,18 @@ class V2AutomationOrchestrator(
 
             // Execute the exact API-returned actions underneath (strictly bound to API plan)
             for (planned in apiPlan.steps) {
+                ensureActiveRun(runRevision, onStatusUpdate)?.let { cancelOutcome ->
+                    return V2ExecutionResult(
+                        success = false,
+                        usedCachedWorkflow = false,
+                        verifiedAtEnd = false,
+                        revisedWorkflow = existingWorkflowId != null,
+                        stepsExecuted = recordedSteps.size,
+                        message = "Execution stopped/cancelled.",
+                        outcomeStatus = cancelOutcome,
+                        checkpointsRecorded = checkpoints.size
+                    )
+                }
                 val actionType = mapActionType(planned.actionType)
                 if (actionType == ActionType.HOME) {
                     // Already on Home Screen via Hardcoded Rule 1; skip duplicate HOME
@@ -440,7 +720,11 @@ class V2AutomationOrchestrator(
 
                 fun matchTarget(list: List<V2UiNode>, name: String?): V2UiNode? {
                     if (name.isNullOrBlank()) return null
-                    val q = name.lowercase()
+                    val q = name.trim().lowercase()
+                    list.firstOrNull { n ->
+                        n.text.trim().lowercase() == q || n.contentDesc.trim().lowercase() == q
+                    }?.let { return it }
+                    if (q.length <= 2) return null
                     return list.firstOrNull { n ->
                         val c = "${n.text} ${n.contentDesc} ${n.resourceId}".lowercase()
                         c == q || c.contains(q) || (c.trim().length >= 3 && q.contains(c.trim()))
@@ -593,8 +877,35 @@ class V2AutomationOrchestrator(
                         }
                     }
                 } else {
+                    if (hasPasswordField(nodes) && !requireBoundaryConfirmation(
+                            goal = goal,
+                            stepLabel = "Password field detected",
+                            actionType = planned.actionType,
+                            targetElement = targetName,
+                            uiNodes = nodes,
+                            activePackage = activePkg
+                        )
+                    ) {
+                        return blockedResult(revisedWorkflow = existingWorkflowId != null, stepsExecuted = recordedSteps.size).copy(
+                            outcomeStatus = V2OutcomeStatus.BLOCKED,
+                            checkpointsRecorded = checkpoints.size
+                        )
+                    }
                     repeat(taps) {
-                        deviceDriver.executeStep(step)
+                        val (ok, cp) = executeStepWithCheckpoint(step)
+                        if (!ok && cp.state == CheckpointState.UNCERTAIN) {
+                            return V2ExecutionResult(
+                                success = false,
+                                usedCachedWorkflow = false,
+                                verifiedAtEnd = false,
+                                revisedWorkflow = existingWorkflowId != null,
+                                stepsExecuted = recordedSteps.size,
+                                message = "Uncertain outcome for non-idempotent step '${step.label}'; paused without replay.",
+                                outcomeStatus = V2OutcomeStatus.UNCERTAIN,
+                                checkpointsRecorded = checkpoints.size,
+                                uncertainActionId = cp.actionId
+                            )
+                        }
                         if (taps > 1) delay(120L)
                     }
                 }
@@ -612,27 +923,8 @@ class V2AutomationOrchestrator(
                 delay(maxOf(planned.waitAfterMs, speedMode.transitionWaitMs).coerceIn(200L, 3000L))
             }
 
-            val wf = Workflow(
-                id = existingWorkflowId ?: UUID.randomUUID().toString(),
-                name = goal.trim().take(60),
-                description = "API Plan (${apiPlan.engineUsed} / ${deviceCtx.uiSkin})",
-                status = WorkflowStatus.CALIBRATED,
-                deviceProfile = DeviceProfile(
-                    manufacturer = deviceCtx.manufacturer,
-                    model = deviceCtx.model,
-                    androidVersion = deviceCtx.androidVersion,
-                    apiLevel = deviceCtx.apiLevel,
-                    screenWidth = deviceCtx.screenWidth,
-                    screenHeight = deviceCtx.screenHeight,
-                    density = deviceCtx.density,
-                    orientation = deviceCtx.orientation
-                ),
-                steps = recordedSteps,
-                schemaVersion = 2
-            )
-            persistenceRepository.saveWorkflow(wf)
-
-            // Final screenshot verification against user goal
+            // Final screenshot verification BEFORE saving workflow (never save unverified workflows)
+            transitionState(V2ExecutionState.CHECKING)
             val finalScreenshot = deviceDriver.captureScreenshotBase64()
             val finalNodes = deviceDriver.captureUiNodes()
             val verifyResult = serverClient.verifyAction(
@@ -647,6 +939,30 @@ class V2AutomationOrchestrator(
             ).getOrNull()
 
             val verifiedOk = verifyResult?.verified ?: true
+            var savedWfId: String? = null
+            if (verifiedOk) {
+                val wf = Workflow(
+                    id = existingWorkflowId ?: UUID.randomUUID().toString(),
+                    name = goal.trim().take(60),
+                    description = "API Plan (${apiPlan.engineUsed} / ${deviceCtx.uiSkin})",
+                    status = WorkflowStatus.CALIBRATED,
+                    deviceProfile = DeviceProfile(
+                        manufacturer = deviceCtx.manufacturer,
+                        model = deviceCtx.model,
+                        androidVersion = deviceCtx.androidVersion,
+                        apiLevel = deviceCtx.apiLevel,
+                        screenWidth = deviceCtx.screenWidth,
+                        screenHeight = deviceCtx.screenHeight,
+                        density = deviceCtx.density,
+                        orientation = deviceCtx.orientation
+                    ),
+                    steps = recordedSteps,
+                    schemaVersion = 2
+                )
+                persistenceRepository.saveWorkflow(wf)
+                savedWfId = wf.id
+            }
+            transitionState(V2ExecutionState.DONE)
             val verifyMsg = verifyResult?.reason?.ifBlank { null }
                 ?: "Executed ${recordedSteps.size} API steps (${apiPlan.engineUsed})"
             return V2ExecutionResult(
@@ -655,18 +971,41 @@ class V2AutomationOrchestrator(
                 verifiedAtEnd = verifiedOk,
                 revisedWorkflow = existingWorkflowId != null,
                 stepsExecuted = recordedSteps.size,
-                workflowId = wf.id,
-                message = verifyMsg
+                workflowId = savedWfId,
+                message = verifyMsg,
+                outcomeStatus = if (verifiedOk) V2OutcomeStatus.SUCCESS else V2OutcomeStatus.FAILED,
+                checkpointsRecorded = checkpoints.size
             )
         }
 
         // Pre-flight intent validation & high-level plan preview (fallback if /v2/plan-workflow unavailable)
-        val validation = serverClient.validateIntent(
+        var plannedStepsOutline: List<String> = emptyList()
+        var validation = serverClient.validateIntent(
             serverUrl = serverUrlProvider(),
             goal = goal,
             deviceContext = deviceCtx,
+            preferredMode = modelModeProvider(),
             apiToken = serverTokenProvider()
         ).getOrNull()
+        if (validation == null) {
+            val discovered = V2ServerDiscovery.discoverServer().getOrNull()
+            if (discovered != null) {
+                val svc = com.taskscheduling.app.accessibility.TaskSchedulingAccessibilityService.instance
+                if (svc != null) {
+                    val repo = com.taskscheduling.app.data.repository.BotSettingsRepository.getInstance(svc)
+                    val cur = repo.getPreferences()
+                    val newToken = discovered.token.ifBlank { cur.v2ServerToken }
+                    repo.updatePreferences(cur.copy(v2ServerUrl = discovered.url, v2ServerToken = newToken))
+                }
+                validation = serverClient.validateIntent(
+                    serverUrl = discovered.url,
+                    goal = goal,
+                    deviceContext = deviceCtx,
+                    preferredMode = modelModeProvider(),
+                    apiToken = discovered.token.ifBlank { serverTokenProvider() }
+                ).getOrNull()
+            }
+        }
 
         if (validation != null) {
             if (!validation.valid || !validation.canHandle) {
@@ -682,6 +1021,7 @@ class V2AutomationOrchestrator(
                 )
             }
             if (validation.suggestedStepsPreview.isNotEmpty()) {
+                plannedStepsOutline = validation.suggestedStepsPreview
                 val planText = validation.suggestedStepsPreview
                     .mapIndexed { idx, s -> "${idx + 1}. $s" }
                     .joinToString("\n")
@@ -689,7 +1029,7 @@ class V2AutomationOrchestrator(
             }
         }
 
-        // Always start from Home screen before performing any discovered action
+        // Always start from Home screen first so execution follows the generated steps strictly from Step 1 (HOME)
         deviceDriver.performHome()
         val homeStep = WorkflowStep(
             id = UUID.randomUUID().toString(),
@@ -707,25 +1047,91 @@ class V2AutomationOrchestrator(
 
         var repeatCount = 0
         var lastSignature = ""
+        var permissionPromptCount = 0
+        var lastVerifiedAnswer: String? = null
 
-        for (stepIdx in 2..(maxSteps + 1)) {
-            onStatusUpdate?.invoke("Inspecting Accessibility UI tree (Step $stepIdx, ${speedMode.displayName})...")
+        val effectiveMaxSteps = maxOf(maxSteps, plannedStepsOutline.size + 18, if (isLocalVlmMode) 36 else 24)
+        val startStepIdx = 2
+        for (stepIdx in startStepIdx..(effectiveMaxSteps + 1)) {
+            ensureActiveRun(runRevision, onStatusUpdate)?.let { cancelOutcome ->
+                return V2ExecutionResult(
+                    success = false,
+                    usedCachedWorkflow = false,
+                    verifiedAtEnd = false,
+                    revisedWorkflow = existingWorkflowId != null,
+                    stepsExecuted = recordedSteps.size,
+                    message = "Execution stopped/cancelled.",
+                    outcomeStatus = cancelOutcome,
+                    checkpointsRecorded = checkpoints.size
+                )
+            }
+            transitionState(V2ExecutionState.READING)
+            onStatusUpdate?.invoke("Inspecting UI & Vision (Step $stepIdx, ${speedMode.displayName})...")
             val nodes = deviceDriver.captureUiNodes()
 
-            // Accessibility-first: do NOT send screenshot unless Accessibility cannot identify the element
+            // Local negative-choice rule for unexpected Android permission prompts
+            val negativePermBtn = findSafeNegativePermissionButton(nodes)
+            if (negativePermBtn != null) {
+                permissionPromptCount++
+                if (permissionPromptCount >= 2) {
+                    return blockedResult(revisedWorkflow = existingWorkflowId != null, stepsExecuted = recordedSteps.size).copy(
+                        message = "Blocked: repeated permission prompt requires user review.",
+                        outcomeStatus = V2OutcomeStatus.BLOCKED,
+                        checkpointsRecorded = checkpoints.size
+                    )
+                }
+                val denyStep = WorkflowStep(
+                    id = UUID.randomUUID().toString(),
+                    order = stepIdx,
+                    type = ActionType.TAP,
+                    startX = negativePermBtn.centerX,
+                    startY = negativePermBtn.centerY,
+                    description = "Deny unexpected permission prompt",
+                    stepNumber = stepIdx,
+                    label = "Deny permission (${negativePermBtn.text.ifBlank { negativePermBtn.contentDesc }})",
+                    actionType = ActionType.TAP,
+                    coordinate = CoordinateAction(negativePermBtn.centerX, negativePermBtn.centerY),
+                    targetElement = negativePermBtn.text.ifBlank { negativePermBtn.contentDesc },
+                    isVerified = true
+                )
+                executeStepWithCheckpoint(denyStep)
+                recordedSteps.add(denyStep)
+                history.add(V2StepHistoryItem(stepIdx, ActionType.TAP.name, denyStep.label, denyStep.startX, denyStep.startY, denyStep.targetElement))
+                delay(speedMode.transitionWaitMs)
+                continue
+            }
+
+            if (hasPasswordField(nodes) && !requireBoundaryConfirmation(
+                    goal = goal,
+                    stepLabel = "Password field detected",
+                    uiNodes = nodes,
+                    activePackage = deviceDriver.getActivePackageName()
+                )
+            ) {
+                return blockedResult(revisedWorkflow = existingWorkflowId != null, stepsExecuted = recordedSteps.size).copy(
+                    outcomeStatus = V2OutcomeStatus.BLOCKED,
+                    checkpointsRecorded = checkpoints.size
+                )
+            }
+
+            transitionState(V2ExecutionState.PLANNING)
+            val initialScreenshot = if (isLocalVlmMode) deviceDriver.captureScreenshotBase64() else null
+
+            // Accessibility-first for hybrid; live screenshot + Accessibility for local_vlm
             var plannedResult = serverClient.planNextStep(
                 serverUrl = serverUrlProvider(),
                 goal = goal,
-                screenshotBase64 = null,
+                screenshotBase64 = initialScreenshot,
                 uiNodes = nodes,
                 deviceContext = deviceCtx,
                 history = history,
                 stepIndex = stepIdx,
-                maxSteps = maxSteps,
+                maxSteps = effectiveMaxSteps,
                 preferredMode = modelModeProvider(),
                 apiToken = serverTokenProvider(),
                 executionMode = speedMode.name.lowercase(),
-                visionFallbackOnly = true
+                visionFallbackOnly = !isLocalVlmMode,
+                plannedSteps = plannedStepsOutline
             )
 
             var planned = plannedResult.getOrElse { err ->
@@ -740,7 +1146,7 @@ class V2AutomationOrchestrator(
             }
 
             // Screenshot fallback ONLY when Accessibility tree could not resolve target reliably
-            val needsVisionFallback = !planned.isDone && (nodes.isEmpty() || planned.confidence < 0.65f || (planned.targetElement == null && planned.actionType == "WAIT"))
+            val needsVisionFallback = !isLocalVlmMode && !planned.isDone && (nodes.isEmpty() || planned.confidence < 0.65f || (planned.targetElement == null && planned.actionType == "WAIT"))
             if (needsVisionFallback) {
                 onStatusUpdate?.invoke("Accessibility could not locate target; capturing screenshot for Vision fallback...")
                 val screenshot = deviceDriver.captureScreenshotBase64()
@@ -757,7 +1163,8 @@ class V2AutomationOrchestrator(
                         preferredMode = modelModeProvider(),
                         apiToken = serverTokenProvider(),
                         executionMode = speedMode.name.lowercase(),
-                        visionFallbackOnly = false
+                        visionFallbackOnly = false,
+                        plannedSteps = plannedStepsOutline
                     ).getOrNull()
                     if (visionRes != null) {
                         planned = visionRes
@@ -778,6 +1185,38 @@ class V2AutomationOrchestrator(
             }
 
             if (planned.isDone || planned.actionType == "DONE") {
+                val endNodes = deviceDriver.captureUiNodes()
+                val endShot = if (isLocalVlmMode) deviceDriver.captureScreenshotBase64() else null
+                val preVerify = serverClient.verifyAction(
+                    serverUrl = serverUrlProvider(),
+                    goal = goal,
+                    executedSteps = history,
+                    screenshotBase64 = endShot,
+                    uiNodes = endNodes,
+                    deviceContext = deviceCtx,
+                    preferredMode = modelModeProvider(),
+                    apiToken = serverTokenProvider()
+                ).getOrNull()
+                if (preVerify?.verified == true) {
+                    lastVerifiedAnswer = preVerify.reason.takeIf {
+                        it.isNotBlank() && !it.startsWith("Final screen verified", ignoreCase = true)
+                    } ?: planned.expectedResult.takeIf { it.isNotBlank() }
+                        ?: planned.label.takeIf { it.isNotBlank() && !it.equals("Done", ignoreCase = true) }
+                    break
+                }
+                if (recordedSteps.isNotEmpty() && stepIdx < effectiveMaxSteps) {
+                    history.add(
+                        V2StepHistoryItem(
+                            stepIdx,
+                            "VERIFY_SCREEN",
+                            "Not done yet: ${preVerify?.reason?.take(80) ?: "goal incomplete"}",
+                            0,
+                            0,
+                            null
+                        )
+                    )
+                    continue
+                }
                 break
             }
 
@@ -796,25 +1235,37 @@ class V2AutomationOrchestrator(
                 return blockedResult(revisedWorkflow = existingWorkflowId != null, stepsExecuted = recordedSteps.size)
             }
 
-            if (planned.actionType == "LAUNCH_APP") {
-                val appToLaunch = (planned.targetElement ?: planned.textInput ?: planned.label).trim()
+            val openFromLabel = if (planned.actionType == "TAP" && planned.x == 0 && planned.y == 0) {
+                Regex("^(?:open|launch|start)\\s+(?:the\\s+)?(.+?)(?:\\s+app)?$", RegexOption.IGNORE_CASE)
+                    .find(planned.label.trim())?.groupValues?.getOrNull(1)?.trim()
+            } else null
+            if (!isLocalVlmMode && (planned.actionType in listOf("LAUNCH_APP", "OPEN_APP") || !openFromLabel.isNullOrBlank())) {
+                val appToLaunch = (openFromLabel ?: planned.targetElement ?: planned.textInput ?: planned.label).trim()
                 if (appToLaunch.isNotBlank()) {
                     onStatusUpdate?.invoke("Launching $appToLaunch...")
                     val launched = deviceDriver.launchAppByCommand(appToLaunch)
                     if (launched) {
                         history.add(V2StepHistoryItem(stepIdx, "LAUNCH_APP", "Launch $appToLaunch", 0, 0, appToLaunch))
-                        delay(maxOf(1200L, speedMode.transitionWaitMs))
+                        delay(maxOf(2500L, speedMode.transitionWaitMs))
                         continue
                     }
                 }
             }
 
             val signature = "${planned.actionType}:${planned.x}:${planned.y}"
+            val maxRepeats = if (planned.actionType in listOf("SWIPE_UP", "SWIPE_DOWN", "SWIPE_LEFT", "SWIPE_RIGHT", "SCROLL")) 6 else 2
             if (signature == lastSignature) {
                 repeatCount++
-                if (repeatCount >= 2) {
+                if (repeatCount >= maxRepeats) {
                     onStatusUpdate?.invoke("Detected repeated step; stopping loop safely.")
-                    break
+                    return V2ExecutionResult(
+                        success = false,
+                        usedCachedWorkflow = false,
+                        verifiedAtEnd = false,
+                        revisedWorkflow = existingWorkflowId != null,
+                        stepsExecuted = recordedSteps.size,
+                        message = "Stopped safely: repeated step detected without completing goal."
+                    )
                 }
             } else {
                 repeatCount = 0
@@ -857,9 +1308,34 @@ class V2AutomationOrchestrator(
             )
 
             val taps = planned.tapCount.coerceIn(1, 10)
+            ensureActiveRun(runRevision, onStatusUpdate)?.let { cancelOutcome ->
+                return V2ExecutionResult(
+                    success = false,
+                    usedCachedWorkflow = false,
+                    verifiedAtEnd = false,
+                    revisedWorkflow = existingWorkflowId != null,
+                    stepsExecuted = recordedSteps.size,
+                    message = "Execution stopped/cancelled.",
+                    outcomeStatus = cancelOutcome,
+                    checkpointsRecorded = checkpoints.size
+                )
+            }
             onStatusUpdate?.invoke("Executing (${speedMode.displayName}): ${step.label}" + if (taps > 1) " (${taps}x)" else "")
             repeat(taps) {
-                deviceDriver.executeStep(step)
+                val (ok, cp) = executeStepWithCheckpoint(step)
+                if (!ok && cp.state == CheckpointState.UNCERTAIN) {
+                    return V2ExecutionResult(
+                        success = false,
+                        usedCachedWorkflow = false,
+                        verifiedAtEnd = false,
+                        revisedWorkflow = existingWorkflowId != null,
+                        stepsExecuted = recordedSteps.size,
+                        message = "Uncertain outcome for non-idempotent step '${step.label}'; paused without replay.",
+                        outcomeStatus = V2OutcomeStatus.UNCERTAIN,
+                        checkpointsRecorded = checkpoints.size,
+                        uncertainActionId = cp.actionId
+                    )
+                }
                 if (taps > 1) delay(120L)
             }
             recordedSteps.add(step)
@@ -876,8 +1352,22 @@ class V2AutomationOrchestrator(
             delay(maxOf(planned.waitAfterMs, speedMode.transitionWaitMs).coerceIn(200L, 3000L))
         }
 
+        val finalNodes = deviceDriver.captureUiNodes()
+        val finalShot = if (isLocalVlmMode) deviceDriver.captureScreenshotBase64() else null
+        val finalVerify = serverClient.verifyAction(
+            serverUrl = serverUrlProvider(),
+            goal = goal,
+            executedSteps = history,
+            screenshotBase64 = finalShot,
+            uiNodes = finalNodes,
+            deviceContext = deviceCtx,
+            preferredMode = modelModeProvider(),
+            apiToken = serverTokenProvider()
+        ).getOrNull()
+        val finalVerified = finalVerify?.verified == true && recordedSteps.isNotEmpty()
+
         var savedId: String? = null
-        if (recordedSteps.isNotEmpty()) {
+        if (finalVerified) {
             val wf = Workflow(
                 id = existingWorkflowId ?: UUID.randomUUID().toString(),
                 name = goal.trim().take(60),
@@ -901,16 +1391,18 @@ class V2AutomationOrchestrator(
         }
 
         return V2ExecutionResult(
-            success = recordedSteps.isNotEmpty(),
+            success = finalVerified,
             usedCachedWorkflow = false,
-            verifiedAtEnd = true,
+            verifiedAtEnd = finalVerified,
             revisedWorkflow = existingWorkflowId != null,
             stepsExecuted = recordedSteps.size,
             workflowId = savedId,
-            message = if (recordedSteps.isNotEmpty()) {
-                "Discovered & saved ${recordedSteps.size} steps for '$goal'"
+            message = if (finalVerified) {
+                val ans = lastVerifiedAnswer?.takeIf { it.isNotBlank() }
+                    ?: finalVerify?.reason?.takeIf { it.isNotBlank() && !it.startsWith("Final screen verified", ignoreCase = true) }
+                ans ?: "Discovered & verified ${recordedSteps.size} steps for '$goal'"
             } else {
-                "No steps discovered for '$goal'"
+                "Could not complete $goal: ${finalVerify?.reason ?: "Goal not verified after ${recordedSteps.size} steps."}"
             }
         )
     }
@@ -924,6 +1416,7 @@ class V2AutomationOrchestrator(
         onStatusUpdate: ((String) -> Unit)?
     ): V2ExecutionResult {
         val apiKey = geminiApiKeyProvider()
+        val isLocalVlmMode = modelModeProvider().equals("local_vlm", ignoreCase = true)
         if (apiKey.isBlank()) {
             return V2ExecutionResult(
                 success = false,
@@ -1020,14 +1513,18 @@ class V2AutomationOrchestrator(
                 return blockedResult(revisedWorkflow = existingWorkflowId != null, stepsExecuted = recordedSteps.size)
             }
 
-            if (planned.actionType == "LAUNCH_APP") {
-                val appToLaunch = (planned.targetElement ?: planned.textInput ?: planned.label).trim()
+            val openFromLabel = if (planned.actionType == "TAP" && planned.x == 0 && planned.y == 0) {
+                Regex("^(?:open|launch|start)\\s+(?:the\\s+)?(.+?)(?:\\s+app)?$", RegexOption.IGNORE_CASE)
+                    .find(planned.label.trim())?.groupValues?.getOrNull(1)?.trim()
+            } else null
+            if (!isLocalVlmMode && (planned.actionType in listOf("LAUNCH_APP", "OPEN_APP") || !openFromLabel.isNullOrBlank())) {
+                val appToLaunch = (openFromLabel ?: planned.targetElement ?: planned.textInput ?: planned.label).trim()
                 if (appToLaunch.isNotBlank()) {
                     onStatusUpdate?.invoke("Launching $appToLaunch...")
                     val launched = deviceDriver.launchAppByCommand(appToLaunch)
                     if (launched) {
                         history.add(V2StepHistoryItem(stepIdx, "LAUNCH_APP", "Launch $appToLaunch", 0, 0, appToLaunch))
-                        delay(maxOf(1200L, speedMode.transitionWaitMs))
+                        delay(maxOf(2500L, speedMode.transitionWaitMs))
                         continue
                     }
                 }
@@ -1038,7 +1535,14 @@ class V2AutomationOrchestrator(
                 repeatCount++
                 if (repeatCount >= 2) {
                     onStatusUpdate?.invoke("Detected repeated step; stopping loop safely.")
-                    break
+                    return V2ExecutionResult(
+                        success = false,
+                        usedCachedWorkflow = false,
+                        verifiedAtEnd = false,
+                        revisedWorkflow = existingWorkflowId != null,
+                        stepsExecuted = recordedSteps.size,
+                        message = "Stopped safely: repeated step detected without completing goal."
+                    )
                 }
             } else {
                 repeatCount = 0
@@ -1154,7 +1658,14 @@ class V2AutomationOrchestrator(
         val normGoal = normalize(goal)
         if (normGoal.isBlank()) return null
         val all = persistenceRepository.getAllWorkflows()
-            .filter { it.status == WorkflowStatus.CALIBRATED && it.steps.isNotEmpty() }
+            .filter { wf ->
+                wf.status == WorkflowStatus.CALIBRATED &&
+                    wf.steps.any { s ->
+                        s.actionType != ActionType.HOME &&
+                            s.actionType != ActionType.WAIT &&
+                            s.actionType != ActionType.VERIFY_SCREEN
+                    }
+            }
 
         // Exact normalized name match first, then whole-word/phrase overlap (skip tiny <4-char names)
         return all.firstOrNull { normalize(it.name) == normGoal }

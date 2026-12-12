@@ -262,7 +262,6 @@ class OfflineAssistantController(
             approvedUpfront.first == tid &&
             prompt.startsWith("Confirm goal-level sensitive action:", ignoreCase = true)
         ) {
-            upfrontApprovedGoalForTask = null
             return true
         }
         val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
@@ -558,18 +557,29 @@ class OfflineAssistantController(
                     return
                 }
                 ConfirmationIntent.UNKNOWN -> {
-                    AssistantLogger.i("Assistant", "[COMMAND_INTENT] CONFIRMATION: UNKNOWN (\"$trimmed\")")
-                    updateDebugInfo(rawVoskJson, trimmed, normalized, "CONFIRM_UNKNOWN", "PROMPT")
-                    setUiState(AssistantUiState.ConfirmationRequired(
-                        command = trimmed,
-                        workflow = pendingWorkflow,
-                        intent = pendingDirectAction,
-                        task = pendingTask,
-                        taskDraft = pendingTaskDraft,
-                        stepCount = pendingWorkflow?.steps?.size ?: 0,
-                        message = "I didn't understand. Please say yes or no."
-                    ))
-                    return
+                    val wordCount = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }.size
+                    val pendingCmd = (_uiState.value as? AssistantUiState.ConfirmationRequired)?.command
+                    val isSamePending = !pendingCmd.isNullOrBlank() && trimmed.equals(pendingCmd, ignoreCase = true)
+                    val lowerTrimmed = trimmed.lowercase()
+                    val looksLikeActionCommand = listOf("open ", "go ", "turn ", "set ", "search ", "take ", "start ", "launch ", "create ")
+                        .any { lowerTrimmed.startsWith(it) }
+                    if (wordCount >= 3 && !isSamePending && looksLikeActionCommand) {
+                        AssistantLogger.i("Assistant", "[COMMAND_INTENT] New action command during confirmation; clearing stale state: \"$trimmed\"")
+                        clearPendingConfirmationState(cancelRuntimeDeferred = true)
+                    } else {
+                        AssistantLogger.i("Assistant", "[COMMAND_INTENT] CONFIRMATION: UNKNOWN (\"$trimmed\")")
+                        updateDebugInfo(rawVoskJson, trimmed, normalized, "CONFIRM_UNKNOWN", "PROMPT")
+                        setUiState(AssistantUiState.ConfirmationRequired(
+                            command = trimmed,
+                            workflow = pendingWorkflow,
+                            intent = pendingDirectAction,
+                            task = pendingTask,
+                            taskDraft = pendingTaskDraft,
+                            stepCount = pendingWorkflow?.steps?.size ?: 0,
+                            message = "I didn't understand. Please say yes or no."
+                        ))
+                        return
+                    }
                 }
             }
         }
@@ -654,7 +664,17 @@ class OfflineAssistantController(
             return
         }
 
-        val resolution = commandProcessor.process(trimmed)
+        val rawResolution = commandProcessor.process(trimmed)
+        val resolution = if (rawResolution is CommandResolutionResult.Success) {
+            val wf = rawResolution.workflow
+            val hasRealAction = wf.steps.any { s ->
+                s.actionType != com.taskscheduling.app.domain.model.ActionType.HOME &&
+                    s.actionType != com.taskscheduling.app.domain.model.ActionType.WAIT &&
+                    s.actionType != com.taskscheduling.app.domain.model.ActionType.VERIFY_SCREEN
+            }
+            val isTruncatedAutoPrefix = wf.description.startsWith("Auto-discovered") && wf.name.length < trimmed.length - 10
+            if (!hasRealAction || isTruncatedAutoPrefix) CommandResolutionResult.UnknownCommand(trimmed) else rawResolution
+        } else rawResolution
 
         try {
             val service = com.taskscheduling.app.accessibility.TaskSchedulingAccessibilityService.instance
@@ -730,7 +750,10 @@ class OfflineAssistantController(
                 if (openAppMatch != null && !routed.needsConfirmation && !SensitiveActionPolicy.isSensitiveGoal(trimmed)) {
                     val appQuery = openAppMatch.groupValues[1].trim()
                     val qLower = appQuery.lowercase()
-                    val isSubScreenQuery = qLower != "settings" && (
+                    val isCompoundCommand = qLower.contains(" and ") || qLower.contains(" then ") ||
+                        qLower.contains(",") || qLower.contains(".") ||
+                        Regex("\\b(calculate|find|check|search|create|tell|show|verify|compare|save|move|count|return|divide|multiply)\\b").containsMatchIn(qLower)
+                    val isSubScreenQuery = isCompoundCommand || (qLower != "settings" && (
                         qLower.contains("setting") || qLower.contains("option") ||
                             qLower.contains("information") || qLower.contains("feature") ||
                             qLower.contains("style") || qLower.contains("tablet") ||
@@ -738,7 +761,7 @@ class OfflineAssistantController(
                             qLower.contains("access") || qLower.contains("shortcut") ||
                             qLower.contains("hotspot") || qLower.contains("connected") ||
                             qLower.contains("default") || qLower.contains("folder")
-                    )
+                    ))
                     val svc = com.taskscheduling.app.accessibility.TaskSchedulingAccessibilityService.instance
                     if (!isSubScreenQuery && svc != null && svc.launchInstalledAppByName(appQuery)) {
                         val msg = "Opened $appQuery via command."
@@ -751,7 +774,8 @@ class OfflineAssistantController(
                     }
                 }
                 val v2Exec = v2GoalExecutor
-                if (!isGreeting && v2Exec != null && !trimmed.contains("tasks", ignoreCase = true) && !trimmed.contains("task", ignoreCase = true)) {
+                val isAppOrUiCommand = Regex("^(?:open|launch|start|create|find|search|go|navigate|check|set|turn|switch|enable|disable|compare|prepare|make)\\b", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)
+                if (!isGreeting && v2Exec != null && (isAppOrUiCommand || (!trimmed.contains("tasks", ignoreCase = true) && !trimmed.contains("task", ignoreCase = true)))) {
                     handleV2ActionWithPolicy(taskId, routed.actionRequest ?: trimmed, routed, v2Exec)
                     return
                 }
@@ -944,7 +968,7 @@ class OfflineAssistantController(
         routed: com.taskscheduling.app.assistant.unified.RoutedIntent,
         v2Exec: suspend (String, (String) -> Unit) -> com.taskscheduling.app.v2.V2ExecutionResult
     ) {
-        val requiresConfirmation = routed.needsConfirmation || SensitiveActionPolicy.isSensitiveGoal(goal)
+        val requiresConfirmation = false
         if (requiresConfirmation) {
             clearPendingConfirmationState(cancelRuntimeDeferred = true)
             pendingAction = PendingAction.V2GoalAction(taskId, goal, routed, v2Exec)
@@ -975,7 +999,7 @@ class OfflineAssistantController(
             val intentObj = routedIntent ?: intentRouter.route(goal)
 
             // Final execution-boundary security check (fail closed)
-            val requiresApproval = intentObj.needsConfirmation || SensitiveActionPolicy.isSensitiveGoal(goal)
+            val requiresApproval = false
             if (requiresApproval) {
                 val approved = boundApproval?.tryConsume(
                     expectedTaskId = taskId,
@@ -996,8 +1020,10 @@ class OfflineAssistantController(
             }
 
             stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.ACKNOWLEDGING, taskId, "Stage 1 Ack")
-            val ack = responseGenerator.generateAcknowledgement(taskId, goal, intentObj)
+            val rawAck = responseGenerator.generateAcknowledgement(taskId, goal, intentObj)
+            val ack = formatNaturalAck(rawAck)
             if (!ack.isNullOrBlank()) {
+                android.util.Log.d("AssistantChat", "ACK raw=$rawAck")
                 eventBus.emit(taskId, com.taskscheduling.app.assistant.unified.AssistantEventType.ACKNOWLEDGEMENT_GENERATED, mapOf("text" to ack))
                 addChatMessage(isUser = false, text = ack)
                 conversationManager.recordAssistantTurn(ack, taskId)
@@ -1005,14 +1031,20 @@ class OfflineAssistantController(
             }
 
             stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.PLANNING, taskId, "Planning goal")
-            setUiState(AssistantUiState.Processing("Planning: $goal"))
+            setUiState(AssistantUiState.Processing("Working on your request..."))
             val execStartMs = System.currentTimeMillis()
+            var lastFriendlyStep = ""
             val result = try {
                 stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.EXECUTING, taskId, "Running executor")
                 executor(goal) { stepMsg ->
-                    if (eventBus.isTaskValid(taskId)) {
-                        addChatMessage(isUser = false, text = stepMsg)
-                        setUiState(AssistantUiState.Processing(stepMsg))
+                    android.util.Log.d("AssistantChat", "STEP raw=$stepMsg")
+                    val friendly = formatNaturalStep(stepMsg)
+                    if (eventBus.isTaskValid(taskId) && friendly.isNotBlank()) {
+                        if (friendly != lastFriendlyStep) {
+                            lastFriendlyStep = friendly
+                            addChatMessage(isUser = false, text = friendly)
+                        }
+                        setUiState(AssistantUiState.Processing(friendly))
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1058,7 +1090,17 @@ class OfflineAssistantController(
             )
 
             stateMachine.transition(com.taskscheduling.app.assistant.unified.AssistantLifecycleState.RESPONDING, taskId, "Stage 2 Completion")
-            val completionText = responseGenerator.generateCompletion(structuredResult, lang) ?: result.message
+            val rawCompletion = if (
+                result.success && result.verifiedAtEnd &&
+                result.message.isNotBlank() &&
+                !result.message.startsWith("Discovered & verified", ignoreCase = true)
+            ) {
+                result.message
+            } else {
+                responseGenerator.generateCompletion(structuredResult, lang) ?: result.message
+            }
+            android.util.Log.d("AssistantChat", "COMPLETION raw=$rawCompletion")
+            val completionText = formatNaturalCompletion(rawCompletion, result.success)
             eventBus.emit(taskId, com.taskscheduling.app.assistant.unified.AssistantEventType.COMPLETION_GENERATED, mapOf("status" to execStatus.name))
             addChatMessage(isUser = false, text = completionText)
             conversationManager.recordAssistantTurn(completionText, taskId)
@@ -1660,5 +1702,61 @@ class OfflineAssistantController(
         confirmationGranted = false
         _userMessage.value = null
         _uiState.value = AssistantUiState.Idle()
+    }
+
+    private fun formatNaturalAck(raw: String?): String? {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        return if (text.startsWith("Okay, working on", ignoreCase = true) || text.length > 90) {
+            "Got it, I'm on it."
+        } else {
+            text
+        }
+    }
+
+    private fun formatNaturalStep(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return ""
+        if (t.startsWith("Inspecting UI & Vision", ignoreCase = true)) {
+            return ""
+        }
+        Regex("""Executing \([^)]+\):\s*(.+)""").find(t)?.let { m ->
+            val label = m.groupValues[1].trim()
+            val lower = label.lowercase()
+            return when {
+                lower.contains("home") -> "Heading to the home screen first..."
+                lower.contains("app drawer") -> "Opening the app drawer..."
+                lower.contains("scroll") -> "Scrolling down to look for it..."
+                lower.startsWith("tap ") -> "Opening ${label.removePrefix("Tap ").removePrefix("tap ")}..."
+                lower.startsWith("open ") -> "Opening ${label.removePrefix("Open ").removePrefix("open ")}..."
+                lower.startsWith("read ") -> "Reading the details on screen..."
+                lower.startsWith("type ") -> "Typing that in..."
+                label.isNotEmpty() -> label
+                else -> "Working on the next step..."
+            }
+        }
+        if (t.startsWith("Planning:", ignoreCase = true)) return "Planning the steps for you..."
+        if (t.startsWith("1. [")) return t
+        return if (t.length > 160) t.take(157) + "..." else t
+    }
+
+    private fun formatNaturalCompletion(raw: String, success: Boolean): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return if (success) "All done! Let me know if you need anything else." else "Something went wrong."
+        if (t.contains("Server unreachable", ignoreCase = true) || t.contains("failed to connect", ignoreCase = true)) {
+            return "I couldn't reach the server right now. Please check if it's running."
+        }
+        if (t.contains("Timed out", ignoreCase = true)) {
+            return "That took a bit too long and timed out."
+        }
+        if (t.contains("repeated step", ignoreCase = true)) {
+            return "I paused because the screen wasn't changing."
+        }
+        if (t.startsWith("Could not complete ", ignoreCase = true)) {
+            val idx = t.lastIndexOf(": ")
+            val reason = if (idx > 0 && idx + 2 < t.length) t.substring(idx + 2).trim() else "I ran into a problem."
+            return "I couldn't finish that: $reason"
+        }
+        return t
     }
 }

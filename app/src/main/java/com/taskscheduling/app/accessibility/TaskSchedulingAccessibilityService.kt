@@ -11,9 +11,11 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.view.Display
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.taskscheduling.app.MainActivity
+import com.taskscheduling.app.assistant.AssistantUiState
 import com.taskscheduling.app.v2.V2UiNode
 import java.io.ByteArrayOutputStream
 import com.taskscheduling.app.assistant.TaskNotificationScheduler
@@ -21,9 +23,14 @@ import com.taskscheduling.app.data.repository.TaskPersistenceRepository
 import com.taskscheduling.app.data.repository.TaskRepositoryImpl
 import com.taskscheduling.app.recording.RecordingManager
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 class TaskSchedulingAccessibilityService : AccessibilityService() {
 
@@ -53,6 +60,7 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
         private set
     lateinit var v2Orchestrator: com.taskscheduling.app.v2.V2AutomationOrchestrator
         private set
+    private var uiStateOverlayJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -95,14 +103,17 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
         ).apply {
             speechOutputManager = com.taskscheduling.app.voice.AndroidSpeechOutputManager(this@TaskSchedulingAccessibilityService)
             unifiedChatResponder = { query, _ ->
-                val key = settingsRepo.getPreferences().geminiApiKey
-                if (key.isNotBlank()) {
+                val prefs = settingsRepo.getPreferences()
+                val isDirectGemini = prefs.v2ModelMode.equals("direct_gemini", ignoreCase = true) ||
+                    prefs.v2ModelMode.equals("online_gemini_direct", ignoreCase = true)
+                val key = prefs.geminiApiKey
+                if (isDirectGemini && key.isNotBlank()) {
                     com.taskscheduling.app.v2.DirectGeminiClient().chatReply(
                         query = query,
                         apiKey = key
                     )
                 } else {
-                    Result.failure(IllegalStateException("Gemini API key not configured"))
+                    Result.failure(IllegalStateException("Offline/local mode active; cloud Gemini chat disabled"))
                 }
             }
             v2GoalExecutor = { goal, onStep ->
@@ -161,9 +172,34 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
         instance = this
         _isServiceConnected.value = true
         overlayManager.showFloatingAssistantShortcut()
+        uiStateOverlayJob?.cancel()
+        uiStateOverlayJob = CoroutineScope(Dispatchers.Main).launch {
+            assistantController.uiState.collect { state ->
+                val isActive = state is AssistantUiState.Processing || state is AssistantUiState.Running
+                overlayManager.setTaskExecutionOverlay(isActive) {
+                    assistantController.cancelPendingAction()
+                }
+            }
+        }
+    }
+
+    override fun onKeyEvent(event: KeyEvent?): Boolean {
+        if (event != null &&
+            event.keyCode == KeyEvent.KEYCODE_VOLUME_UP &&
+            event.action == KeyEvent.ACTION_DOWN &&
+            overlayManager.isTaskExecutionLocked()
+        ) {
+            Handler(Looper.getMainLooper()).post {
+                assistantController.cancelPendingAction()
+            }
+            return true
+        }
+        return super.onKeyEvent(event)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        uiStateOverlayJob?.cancel()
+        uiStateOverlayJob = null
         instance = null
         _isServiceConnected.value = false
         overlayManager.clearAll()
@@ -172,6 +208,8 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        uiStateOverlayJob?.cancel()
+        uiStateOverlayJob = null
         instance = null
         _isServiceConnected.value = false
         overlayManager.clearAll()
@@ -236,6 +274,7 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
         val handler = Handler(Looper.getMainLooper())
 
         val timeoutRunnable = Runnable {
+            overlayManager.setTouchBlockerBypassForGesture(false)
             if (deferred.isActive) {
                 deferred.complete(false)
             }
@@ -245,23 +284,29 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
         val callback = object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 handler.removeCallbacks(timeoutRunnable)
+                overlayManager.setTouchBlockerBypassForGesture(false)
                 if (deferred.isActive) deferred.complete(true)
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 handler.removeCallbacks(timeoutRunnable)
+                overlayManager.setTouchBlockerBypassForGesture(false)
                 if (deferred.isActive) deferred.complete(false)
             }
         }
 
         try {
+            overlayManager.setTouchBlockerBypassForGesture(true)
+            delay(35L)
             val dispatched = dispatchGesture(gesture, callback, null)
             if (!dispatched) {
                 handler.removeCallbacks(timeoutRunnable)
+                overlayManager.setTouchBlockerBypassForGesture(false)
                 return false
             }
         } catch (e: Exception) {
             handler.removeCallbacks(timeoutRunnable)
+            overlayManager.setTouchBlockerBypassForGesture(false)
             e.printStackTrace()
             return false
         }
@@ -270,7 +315,8 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
     }
 
     suspend fun performTap(x: Int, y: Int, durationMs: Long = 100L): Boolean {
-        overlayManager.showAnimatedHoverDot(x, y, x, y, durationMs.coerceAtLeast(220L))
+        overlayManager.showAnimatedHoverDot(x, y, x, y, 120L)
+        delay(130L)
         val path = Path().apply {
             moveTo(x.toFloat(), y.toFloat())
         }
@@ -286,7 +332,8 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
         endY: Int,
         durationMs: Long = 300L
     ): Boolean {
-        overlayManager.showAnimatedHoverDot(startX, startY, endX, endY, durationMs.coerceAtLeast(250L))
+        overlayManager.showAnimatedHoverDot(startX, startY, endX, endY, durationMs.coerceAtMost(180L))
+        delay(90L)
         val path = Path().apply {
             moveTo(startX.toFloat(), startY.toFloat())
             lineTo(endX.toFloat(), endY.toFloat())
@@ -346,6 +393,7 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var matchedNode: AccessibilityNodeInfo? = null
+        var partialMatchNode: AccessibilityNodeInfo? = null
 
         while (queue.isNotEmpty()) {
             val node = queue.removeFirst()
@@ -353,9 +401,14 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
             val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
             val resId = node.viewIdResourceName?.trim()?.lowercase().orEmpty()
 
-            if (query.isNotBlank() && (text == query || desc == query || text.contains(query) || desc.contains(query) || resId.endsWith(query))) {
-                matchedNode = node
-                break
+            if (query.isNotBlank()) {
+                if (text == query || desc == query) {
+                    matchedNode = node
+                    break
+                }
+                if (partialMatchNode == null && query.length > 2 && (text.contains(query) || desc.contains(query) || resId.endsWith(query))) {
+                    partialMatchNode = node
+                }
             }
             if (actionType == com.taskscheduling.app.domain.model.ActionType.SCROLL && node.isScrollable) {
                 matchedNode = node
@@ -365,12 +418,34 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
                 node.getChild(i)?.let { queue.add(it) }
             }
         }
+        if (matchedNode == null) {
+            matchedNode = partialMatchNode
+        }
+
+        if (actionType == com.taskscheduling.app.domain.model.ActionType.TEXT_INPUT && matchedNode == null) {
+            matchedNode = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (matchedNode == null) {
+                val editQ = ArrayDeque<AccessibilityNodeInfo>()
+                editQ.add(root)
+                while (editQ.isNotEmpty()) {
+                    val n = editQ.removeFirst()
+                    if (n.isEditable || n.className?.toString()?.contains("EditText", ignoreCase = true) == true) {
+                        matchedNode = n
+                        break
+                    }
+                    for (i in 0 until n.childCount) {
+                        n.getChild(i)?.let { editQ.add(it) }
+                    }
+                }
+            }
+        }
 
         val target = matchedNode ?: return false
         val rect = android.graphics.Rect()
         target.getBoundsInScreen(rect)
         if (!rect.isEmpty) {
-            overlayManager.showAnimatedHoverDot(rect.centerX(), rect.centerY(), rect.centerX(), rect.centerY(), 300L)
+            overlayManager.showAnimatedHoverDot(rect.centerX(), rect.centerY(), rect.centerX(), rect.centerY(), 120L)
+            try { Thread.sleep(130L) } catch (_: InterruptedException) {}
         }
         return when (actionType) {
             com.taskscheduling.app.domain.model.ActionType.LONG_PRESS -> {
@@ -390,11 +465,58 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
                 (cur ?: target).performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
             }
             com.taskscheduling.app.domain.model.ActionType.TEXT_INPUT -> {
+                var editTarget: AccessibilityNodeInfo? = if (target.isEditable) target else null
+                if (editTarget == null) {
+                    val subQ = ArrayDeque<AccessibilityNodeInfo>()
+                    subQ.add(target)
+                    while (subQ.isNotEmpty()) {
+                        val n = subQ.removeFirst()
+                        if (n.isEditable) {
+                            editTarget = n
+                            break
+                        }
+                        for (i in 0 until n.childCount) n.getChild(i)?.let { subQ.add(it) }
+                    }
+                }
+                if (editTarget == null) {
+                    val candidateRoots = buildList {
+                        rootInActiveWindow?.let { add(it) }
+                        windows?.mapNotNull { it.root }?.forEach { if (!contains(it)) add(it) }
+                    }
+                    editTarget = candidateRoots.firstNotNullOfOrNull { it.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }
+                    if (editTarget == null) {
+                        val rootQ = ArrayDeque<AccessibilityNodeInfo>()
+                        candidateRoots.forEach { rootQ.add(it) }
+                        while (rootQ.isNotEmpty()) {
+                            val n = rootQ.removeFirst()
+                            if (n.isEditable || n.className?.toString()?.contains("EditText", ignoreCase = true) == true) {
+                                editTarget = n
+                                break
+                            }
+                            for (i in 0 until n.childCount) n.getChild(i)?.let { rootQ.add(it) }
+                        }
+                    }
+                    if (editTarget == null) {
+                        target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        try { Thread.sleep(150) } catch (_: InterruptedException) {}
+                        val refreshedRoots = buildList {
+                            rootInActiveWindow?.let { add(it) }
+                            windows?.mapNotNull { it.root }?.forEach { if (!contains(it)) add(it) }
+                        }
+                        editTarget = refreshedRoots.firstNotNullOfOrNull { it.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } ?: target
+                    }
+                }
                 val args = android.os.Bundle().apply {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, textInput.orEmpty())
                 }
-                target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                editTarget.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                val setOk = editTarget.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                val isCollectionField = (target.text?.toString().orEmpty() + " " + target.contentDescription?.toString().orEmpty())
+                    .contains("collection", ignoreCase = true)
+                if (setOk && !isCollectionField && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    editTarget.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                }
+                setOk
             }
             com.taskscheduling.app.domain.model.ActionType.TAP -> {
                 var cur: AccessibilityNodeInfo? = target
@@ -445,9 +567,13 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
         val deferred = CompletableDeferred<String?>()
         val handler = Handler(Looper.getMainLooper())
         val timeoutRunnable = Runnable {
+            overlayManager.setOverlaysVisibleForCapture(true)
             if (deferred.isActive) deferred.complete(null)
         }
         handler.postDelayed(timeoutRunnable, 4000L)
+
+        overlayManager.setOverlaysVisibleForCapture(false)
+        delay(50L)
 
         try {
             takeScreenshot(
@@ -456,6 +582,7 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
                         handler.removeCallbacks(timeoutRunnable)
+                        overlayManager.setOverlaysVisibleForCapture(true)
                         try {
                             val hwBuffer = screenshot.hardwareBuffer
                             val colorSpace = screenshot.colorSpace
@@ -487,12 +614,14 @@ class TaskSchedulingAccessibilityService : AccessibilityService() {
 
                     override fun onFailure(errorCode: Int) {
                         handler.removeCallbacks(timeoutRunnable)
+                        overlayManager.setOverlaysVisibleForCapture(true)
                         if (deferred.isActive) deferred.complete(null)
                     }
                 }
             )
         } catch (_: Exception) {
             handler.removeCallbacks(timeoutRunnable)
+            overlayManager.setOverlaysVisibleForCapture(true)
             if (deferred.isActive) deferred.complete(null)
         }
         return deferred.await()

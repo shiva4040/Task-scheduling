@@ -119,23 +119,79 @@ data class V2PlanWorkflowResult(
 )
 
 /**
+ * Validates structured AI plans and individual steps before execution (Phase 2).
+ * Rejects missing, malformed, out-of-bounds, or contradictory plans/steps.
+ */
+object V2PlanValidator {
+    private val validActionTypes = setOf(
+        "TAP", "DOUBLE_TAP", "LONG_PRESS",
+        "SWIPE", "SWIPE_UP", "SWIPE_DOWN", "SWIPE_LEFT", "SWIPE_RIGHT",
+        "SCROLL", "PINCH_IN", "PINCH_OUT",
+        "BACK", "HOME", "WAIT", "VERIFY_SCREEN", "TEXT_INPUT",
+        "LAUNCH_APP", "CHAT_REPLY", "DONE"
+    )
+
+    data class ValidationResult(val isValid: Boolean, val reason: String = "")
+
+    fun validatePlan(plan: V2PlanWorkflowResult): ValidationResult {
+        if (plan.isConversational) {
+            return if (!plan.chatReply.isNullOrBlank()) ValidationResult(true)
+            else ValidationResult(false, "Conversational plan missing chatReply")
+        }
+        if (plan.steps.isEmpty()) {
+            return ValidationResult(false, "Plan has zero steps")
+        }
+        for (step in plan.steps) {
+            val stepRes = validateStep(step)
+            if (!stepRes.isValid) return stepRes
+        }
+        return ValidationResult(true)
+    }
+
+    fun validateStep(step: V2PlannedStep, screenWidth: Int = 0, screenHeight: Int = 0): ValidationResult {
+        val action = step.actionType.trim().uppercase()
+        if (action !in validActionTypes) {
+            return ValidationResult(false, "Unsupported actionType: '${step.actionType}'")
+        }
+        if (step.isError) {
+            return ValidationResult(false, "Step marked as error: ${step.explanation}")
+        }
+        if (step.isDone && action != "DONE" && action != "CHAT_REPLY") {
+            return ValidationResult(false, "Contradictory step: isDone=true with actionType=$action")
+        }
+        if (action == "TEXT_INPUT" && step.textInput.isNullOrBlank()) {
+            return ValidationResult(false, "TEXT_INPUT step missing textInput")
+        }
+        if (step.x < 0 || step.y < 0 || (step.endX ?: 0) < 0 || (step.endY ?: 0) < 0) {
+            return ValidationResult(false, "Negative coordinates in step ${step.stepNumber}")
+        }
+        if (screenWidth > 0 && screenHeight > 0 && (step.x > screenWidth || step.y > screenHeight)) {
+            return ValidationResult(false, "Coordinates (${step.x},${step.y}) exceed screen (${screenWidth}x${screenHeight})")
+        }
+        return ValidationResult(true)
+    }
+}
+
+/**
  * Lightweight HTTP client for the Task Scheduling v2 Laptop/Remote FastAPI Server.
  */
 class V2ServerClient(
-    private val connectTimeoutMs: Int = 4000,
-    private val readTimeoutMs: Int = 20000
+    private val connectTimeoutMs: Int = 15000,
+    private val readTimeoutMs: Int = 180000
 ) {
 
     suspend fun validateIntent(
         serverUrl: String,
         goal: String,
         deviceContext: DeviceContextInfo,
+        preferredMode: String = "local_hybrid",
         apiToken: String = ""
     ): Result<V2ValidateIntentResult> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = JSONObject().apply {
                 put("goal", goal)
                 put("device_context", deviceContext.toJson())
+                put("preferred_mode", preferredMode)
             }
             val resp = postJson("${serverUrl.trimEnd('/')}/v2/validate-intent", payload, apiToken)
             val stepsArr = resp.optJSONArray("suggested_steps_preview")
@@ -273,7 +329,8 @@ class V2ServerClient(
         preferredMode: String? = null,
         apiToken: String = "",
         executionMode: String = "slow",
-        visionFallbackOnly: Boolean = true
+        visionFallbackOnly: Boolean = true,
+        plannedSteps: List<String> = emptyList()
     ): Result<V2PlannedStep> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = JSONObject().apply {
@@ -286,6 +343,7 @@ class V2ServerClient(
                 put("max_steps", maxSteps)
                 put("execution_mode", executionMode)
                 put("vision_fallback_only", visionFallbackOnly)
+                if (plannedSteps.isNotEmpty()) put("planned_steps", JSONArray(plannedSteps))
                 if (preferredMode != null) put("preferred_mode", preferredMode)
             }
             val resp = postJson("${serverUrl.trimEnd('/')}/v2/plan-step", payload, apiToken)

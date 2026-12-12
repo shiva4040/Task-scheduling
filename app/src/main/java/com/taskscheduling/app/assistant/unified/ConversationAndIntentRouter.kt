@@ -148,8 +148,10 @@ class UnifiedIntentRouter(
         "open", "khol", "kholo", "khol do", "launch", "start", "chalu", "on karo", "off karo",
         "turn on", "turn off", "enable", "disable", "toggle", "band kar", "band karo",
         "swipe", "scroll", "tap", "click", "press", "back", "home", "go home", "go back",
-        "change", "set", "increase", "decrease", "badhao", "kam karo",
-        "send", "bhejo", "call", "pay", "transfer", "delete", "remove", "uninstall", "install", "reset"
+        "change", "set", "increase", "decrease", "badhao", "kam karo", "reduce", "switch",
+        "send", "bhejo", "call", "pay", "transfer", "delete", "remove", "uninstall", "install", "reset",
+        "find", "search", "browse", "save", "create", "reopen", "verify", "check", "compare",
+        "calculate", "divide", "multiply", "prepare", "draft", "move", "inspect", "navigate", "timer"
     )
 
     private val chatQuestionStarters = listOf(

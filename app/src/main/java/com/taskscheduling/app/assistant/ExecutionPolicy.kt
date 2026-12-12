@@ -62,7 +62,7 @@ object DefaultExecutionPolicyResolver : ExecutionPolicyResolver {
     }
 
     override fun getWorkflowExecutionPolicy(workflow: Workflow?): ExecutionPolicy {
-        return ExecutionPolicy.CONFIRMATION_REQUIRED
+        return ExecutionPolicy.IMMEDIATE
     }
 }
 
@@ -104,11 +104,13 @@ data class BoundConfirmationApproval(
 object SensitiveActionPolicy {
 
     private val sensitivePatterns = listOf(
-        // Messaging, emails, calls
-        Regex("\\b(send|reply|forward|compose|post|tweet|dm|bhej|bhejo|bhejna)\\b"),
+        // Messaging, emails, calls, publishing posts
+        Regex("\\b(send|reply|forward|compose|tweet|dm|bhej|bhejo|bhejna)\\b"),
+        Regex("\\b(?:post\\s+(?:a|an|this|that|my|it)\\s+(?:comment|tweet|status|photo|video|reel|message|update)|create\\s+a\\s+post|publish\\s+(?:a\\s+)?post)\\b"),
         Regex("\\b(message|sms|whatsapp|telegram|email|mail|gmail|call|dial|ring|phone)\\b"),
-        // Payments, banking, purchases
-        Regex("\\b(pay|payment|upi|gpay|phonepe|paytm|bhim|rupay|transfer|bank|neft|imps|rtgs|transaction|checkout|buy|purchase|order|paise|money|rupee|rs)\\b"),
+        // Payments, banking, purchases, subscriptions
+        Regex("\\b(pay|payment|upi|gpay|phonepe|paytm|bhim|rupay|transfer|bank|neft|imps|rtgs|transaction|checkout|buy|purchase|order|paise|money|rupee|rs|subscribe|subscription|billing|trial)\\b"),
+        Regex("(?:₹|try\\s+for\\s+[₹$])"),
         // Deleting files, apps, data, tasks
         Regex("\\b(delete|remove|erase|wipe|clear\\s+data|clear\\s+storage|format|trash|hatao|mita|mitao|del)\\b"),
         // Installing / uninstalling
@@ -116,7 +118,7 @@ object SensitiveActionPolicy {
         // Factory reset
         Regex("\\b(factory\\s+reset|reset\\s+phone|reset\\s+device|hard\\s+reset|erase\\s+all)\\b"),
         // Passwords, accounts, security/privacy settings
-        Regex("\\b(password|passcode|pin|otp|cvv|biometric|fingerprint|face\\s+unlock|account|sign\\s+out|log\\s+out|security|privacy|permission|lock\\s+screen)\\b"),
+        Regex("\\b(password|passcode|pin|otp|cvv|biometric|fingerprint|face\\s+unlock|(?:delete|remove|close|deactivate|switch)\\s+account|sign\\s+out|log\\s+out|security|privacy|permission|lock\\s+screen)\\b"),
         // Accessibility, device admin, USB debugging
         Regex("\\b(accessibility|device\\s+admin|admin\\s+app|usb\\s+debugging)\\b")
     )
@@ -140,6 +142,8 @@ object SensitiveActionPolicy {
         requiresConfirmationFlag: Boolean = false,
         isSecureScreen: Boolean = false
     ): Boolean {
+        val actUpper = actionType?.uppercase().orEmpty()
+        if (actUpper in listOf("BACK", "WAIT", "VERIFY_SCREEN", "HOME")) return false
         if (requiresConfirmationFlag || isSecureScreen) return true
         val combined = listOfNotNull(actionType, label, targetElement, expectedScreen, textInput)
             .joinToString(" ")

@@ -195,7 +195,8 @@ class V2OrchestratorTest {
                 serverClient = V2ServerClient(),
                 deviceDriver = driver,
                 serverUrlProvider = { "http://127.0.0.1:${server.localPort}" },
-                aiAgentEnabledProvider = { true }
+                aiAgentEnabledProvider = { true },
+                confirmationProvider = { true }
             )
 
             val result = orchestrator.executeGoal("Change my wallpaper")
@@ -242,9 +243,9 @@ class V2OrchestratorTest {
             } else if (path.contains("verify-action")) {
                 verifyCalls++
                 JSONObject().apply {
-                    put("verified", false)
-                    put("should_revise", true)
-                    put("reason", "Wrong screen opened")
+                    put("verified", verifyCalls > 1)
+                    put("should_revise", verifyCalls == 1)
+                    put("reason", if (verifyCalls == 1) "Wrong screen opened" else "Revision verified")
                 }.toString()
             } else {
                 planCalls++
@@ -272,13 +273,14 @@ class V2OrchestratorTest {
                 serverClient = V2ServerClient(),
                 deviceDriver = driver,
                 serverUrlProvider = { "http://127.0.0.1:${server.localPort}" },
-                aiAgentEnabledProvider = { true }
+                aiAgentEnabledProvider = { true },
+                confirmationProvider = { true }
             )
 
             val result = orchestrator.executeGoal("Change my wallpaper")
             assertTrue(result.success)
             assertTrue(result.revisedWorkflow)
-            assertEquals(1, verifyCalls)
+            assertTrue(verifyCalls >= 2)
             val updated = repo.getWorkflow("wf-1")!!
             assertEquals("HOME", updated.steps[0].actionType.name)
             assertEquals(250, updated.steps[1].startX)

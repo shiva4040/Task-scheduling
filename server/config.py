@@ -52,6 +52,8 @@ class ServerConfig(BaseModel):
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
     ollama_vlm_model: str = os.getenv("OLLAMA_VLM_MODEL", "qwen2.5vl:3b")
     ollama_text_model: str = os.getenv("OLLAMA_TEXT_MODEL", "qwen2.5:3b")
+    ollama_num_ctx: int = int(os.getenv("OLLAMA_NUM_CTX", "16384"))
+    ollama_num_predict: int = int(os.getenv("OLLAMA_NUM_PREDICT", "2048"))
 
     # Online Vision & STT API keys (optional; used when online mode is active)
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")

@@ -65,6 +65,17 @@ class AccessibilityOverlayManager(private val context: Context) {
     private var activeHoverDotParams: WindowManager.LayoutParams? = null
     private var hoverDotMoveAnimator: android.animation.ValueAnimator? = null
     private var hoverDotHideRunnable: Runnable? = null
+    @Volatile
+    private var keepHoverDotWhileRunning: Boolean = false
+
+    private var activeTouchBlockerView: View? = null
+    private var activeTouchBlockerParams: WindowManager.LayoutParams? = null
+    private var activeStopButtonView: View? = null
+    private var isHiddenForScreenshot: Boolean = false
+    private var prevAssistantPanelVisibility: Int = View.VISIBLE
+    private var prevFloatingShortcutVisibility: Int = View.VISIBLE
+    private var prevHoverDotVisibility: Int = View.VISIBLE
+    private var prevStopButtonVisibility: Int = View.VISIBLE
 
     private var activeFloatingRecorderPanel: View? = null
     private var activeFloatingRecorderHandle: View? = null
@@ -181,18 +192,20 @@ class AccessibilityOverlayManager(private val context: Context) {
                     start()
                 }
 
-                val hideTask = Runnable {
-                    try {
-                        activeHoverDotView?.let { v ->
-                            v.state = ActivityDotState.IDLE
-                            windowManager.removeView(v)
-                        }
-                    } catch (_: Exception) {}
-                    activeHoverDotView = null
-                    activeHoverDotParams = null
+                if (!keepHoverDotWhileRunning) {
+                    val hideTask = Runnable {
+                        try {
+                            activeHoverDotView?.let { v ->
+                                v.state = ActivityDotState.IDLE
+                                windowManager.removeView(v)
+                            }
+                        } catch (_: Exception) {}
+                        activeHoverDotView = null
+                        activeHoverDotParams = null
+                    }
+                    hoverDotHideRunnable = hideTask
+                    mainHandler.postDelayed(hideTask, animDuration + 2200L)
                 }
-                hoverDotHideRunnable = hideTask
-                mainHandler.postDelayed(hideTask, animDuration + 2200L)
             } catch (_: Exception) {}
         }
     }
@@ -2437,8 +2450,187 @@ class AccessibilityOverlayManager(private val context: Context) {
         }
     }
 
+    fun isTaskExecutionLocked(): Boolean = activeTouchBlockerView != null
+
+    fun setTaskExecutionOverlay(active: Boolean, onStop: (() -> Unit)? = null) {
+        mainHandler.post {
+            keepHoverDotWhileRunning = active
+            if (active) {
+                hoverDotHideRunnable?.let { mainHandler.removeCallbacks(it) }
+                hoverDotHideRunnable = null
+                if (activeHoverDotView == null) {
+                    showAnimatedHoverDot(dpToPx(48f), dpToPx(140f))
+                }
+                if (activeTouchBlockerView == null) {
+                    val blocker = View(context).apply {
+                        setBackgroundColor(Color.TRANSPARENT)
+                        isClickable = true
+                        isFocusable = false
+                    }
+                    val blockerParams = WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.TRANSLUCENT
+                    )
+                    try {
+                        windowManager.addView(blocker, blockerParams)
+                        activeTouchBlockerView = blocker
+                        activeTouchBlockerParams = blockerParams
+                        // Keep floating orb touchable & draggable above the touch blocker
+                        activeFloatingShortcut?.let { orb ->
+                            val orbLp = orb.layoutParams
+                            if (orbLp != null) {
+                                runCatching { windowManager.removeView(orb) }
+                                runCatching { windowManager.addView(orb, orbLp) }
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+                if (activeStopButtonView == null) {
+                    val stopBtn = TextView(context).apply {
+                        text = "✕ Stop"
+                        setTextColor(Color.WHITE)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        setPadding(dpToPx(14f), dpToPx(8f), dpToPx(14f), dpToPx(8f))
+                        background = android.graphics.drawable.GradientDrawable().apply {
+                            setColor(Color.parseColor("#DC2626"))
+                            cornerRadius = dpToPx(20f).toFloat()
+                            setStroke(dpToPx(1.5f), Color.parseColor("#FCA5A5"))
+                        }
+                        elevation = dpToPx(8f).toFloat()
+                        setOnClickListener {
+                            onStop?.invoke()
+                        }
+                    }
+                    val stopParams = WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.TRANSLUCENT
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.END
+                        x = dpToPx(16f)
+                        y = dpToPx(42f)
+                    }
+                    try {
+                        windowManager.addView(stopBtn, stopParams)
+                        activeStopButtonView = stopBtn
+                    } catch (_: Exception) {}
+                }
+            } else {
+                activeStopButtonView?.let {
+                    try { windowManager.removeView(it) } catch (_: Exception) {}
+                    activeStopButtonView = null
+                }
+                activeTouchBlockerView?.let {
+                    try { windowManager.removeView(it) } catch (_: Exception) {}
+                    activeTouchBlockerView = null
+                    activeTouchBlockerParams = null
+                }
+                hoverDotHideRunnable?.let { mainHandler.removeCallbacks(it) }
+                hoverDotHideRunnable = null
+                hoverDotMoveAnimator?.cancel()
+                activeHoverDotView?.let {
+                    try { windowManager.removeView(it) } catch (_: Exception) {}
+                    activeHoverDotView = null
+                    activeHoverDotParams = null
+                }
+            }
+        }
+    }
+
+    fun setTouchBlockerBypassForGesture(bypass: Boolean) {
+        val runUpdate = Runnable {
+            val blocker = activeTouchBlockerView ?: return@Runnable
+            val params = activeTouchBlockerParams ?: return@Runnable
+            val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            params.flags = if (bypass) {
+                baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            } else {
+                baseFlags
+            }
+            blocker.visibility = if (bypass) View.GONE else View.VISIBLE
+            try {
+                windowManager.updateViewLayout(blocker, params)
+            } catch (_: Exception) {}
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runUpdate.run()
+        } else {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            mainHandler.post {
+                try { runUpdate.run() } finally { latch.countDown() }
+            }
+            try { latch.await(150L, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+        }
+    }
+
+    fun setOverlaysVisibleForCapture(visible: Boolean) {
+        val applyVisibility = Runnable {
+            if (!visible && !isHiddenForScreenshot) {
+                isHiddenForScreenshot = true
+                activeAssistantPanel?.let {
+                    prevAssistantPanelVisibility = it.visibility
+                    it.visibility = View.INVISIBLE
+                }
+                activeFloatingShortcut?.let {
+                    prevFloatingShortcutVisibility = it.visibility
+                    it.visibility = View.INVISIBLE
+                }
+                activeHoverDotView?.let {
+                    prevHoverDotVisibility = it.visibility
+                    it.visibility = View.INVISIBLE
+                }
+                activeStopButtonView?.let {
+                    prevStopButtonVisibility = it.visibility
+                    it.visibility = View.INVISIBLE
+                }
+            } else if (visible && isHiddenForScreenshot) {
+                isHiddenForScreenshot = false
+                activeAssistantPanel?.visibility = prevAssistantPanelVisibility
+                activeFloatingShortcut?.visibility = prevFloatingShortcutVisibility
+                activeHoverDotView?.visibility = prevHoverDotVisibility
+                activeStopButtonView?.visibility = prevStopButtonVisibility
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyVisibility.run()
+        } else {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            mainHandler.post {
+                try { applyVisibility.run() } finally { latch.countDown() }
+            }
+            try { latch.await(200L, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+        }
+    }
+
     fun clearAll() {
         mainHandler.post {
+            keepHoverDotWhileRunning = false
+            activeStopButtonView?.let {
+                try { windowManager.removeView(it) } catch (_: Exception) {}
+                activeStopButtonView = null
+            }
+            activeTouchBlockerView?.let {
+                try { windowManager.removeView(it) } catch (_: Exception) {}
+                activeTouchBlockerView = null
+                activeTouchBlockerParams = null
+            }
+            activeHoverDotView?.let {
+                try { windowManager.removeView(it) } catch (_: Exception) {}
+                activeHoverDotView = null
+                activeHoverDotParams = null
+            }
             hideFloatingRecorder()
             hideRecordingToolbar()
             hideTargetCrosshair()

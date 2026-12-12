@@ -456,63 +456,48 @@ fun BotSettingsScreen(
                 }
             }
 
-            // Section 4b: Version 2.0 AI Server & Hybrid STT
+            // Section 4b: Version 2.0 AI Server & Auto-Connect
             val v2Status by viewModel.v2ServerStatus.collectAsState()
-            var serverUrlInput by remember(prefs.v2ServerUrl) { mutableStateOf(prefs.v2ServerUrl) }
-            var serverTokenInput by remember(prefs.v2ServerToken) { mutableStateOf(prefs.v2ServerToken) }
+            val isServerConnected = v2Status.startsWith("Connected", ignoreCase = true) || v2Status.startsWith("Found", ignoreCase = true)
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                viewModel.testV2ServerConnection()
+            }
             GlassCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     GlassSectionHeader(
-                        title = "Version 2.0 AI Server & Hybrid STT",
-                        subtitle = "Authenticated LAN auto-discovery, instant step replay & 24h refresh"
+                        title = "AI Server Auto-Connect",
+                        subtitle = "Zero-config offline Wi-Fi / Hotspot discovery (no manual URL or token)"
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    OutlinedTextField(
-                        value = serverTokenInput,
-                        onValueChange = {
-                            serverTokenInput = it
-                            viewModel.setV2ServerToken(it)
-                        },
-                        label = { Text("Server Pairing Token (X-TS-Token)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        androidx.compose.foundation.Canvas(modifier = Modifier.size(10.dp)) {
+                            drawCircle(
+                                color = if (isServerConnected) androidx.compose.ui.graphics.Color(0xFF22C55E)
+                                else androidx.compose.ui.graphics.Color(0xFFEF4444)
+                            )
+                        }
+                        Text(
+                            text = if (isServerConnected) "Connected • $v2Status" else "Status: $v2Status",
+                            color = if (isServerConnected) androidx.compose.ui.graphics.Color(0xFF16A34A) else colors.textSecondary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
 
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    OutlinedTextField(
-                        value = serverUrlInput,
-                        onValueChange = {
-                            serverUrlInput = it
-                            viewModel.setV2ServerUrl(it)
-                        },
-                        label = { Text("Laptop / Server URL (auto-filled)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
-                        text = "Status: $v2Status",
-                        color = colors.textSecondary,
-                        fontSize = 11.5.sp
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Glass3DButton(
-                            text = "Auto-Find Server",
-                            onClick = { viewModel.autoDiscoverV2Server() }
-                        )
                         Glass3DButton(
                             text = "Test Server",
                             onClick = { viewModel.testV2ServerConnection() }

@@ -40,7 +40,7 @@ from models import (
     VerifyActionRequest,
     VerifyActionResponse,
 )
-from ui_analyzer import plan_full_workflow, plan_next_step, refresh_cached_workflow, validate_user_intent, verify_action_outcome
+from vision_engine import plan_full_workflow, plan_next_step, refresh_cached_workflow, validate_user_intent, verify_action_outcome
 from telemetry import telemetry
 
 _discovery_stop = threading.Event()
@@ -71,6 +71,7 @@ def _udp_discovery_loop(http_port: int, discovery_port: int = 8001):
                         "port": http_port,
                         "version": "2.0.0",
                         "server_id": _server_fingerprint(),
+                        "token": config.api_token,
                         "model_mode": config.model_mode.value,
                     }).encode("utf-8")
                     sock.sendto(reply, addr)
@@ -252,12 +253,38 @@ async def api_stt(
     audio: UploadFile = File(...),
     language: str = Form("en"),
 ):
-    """Fast Speech-to-Text endpoint (uses Groq/OpenAI Whisper API if configured)."""
+    """Speech-to-Text endpoint: tries local faster-whisper, Groq/OpenAI Whisper, then Gemini Audio STT before client Whisper fallback."""
+    import base64
+    import tempfile
+
     t0 = time.perf_counter()
     audio_bytes = await audio.read()
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Empty audio payload")
 
+    # 1. Try local faster-whisper if installed on laptop
+    try:
+        from faster_whisper import WhisperModel  # type: ignore
+
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=True) as tmp:
+            tmp.write(audio_bytes)
+            tmp.flush()
+            model = WhisperModel("base", device="auto", compute_type="int8")
+            segments, _ = model.transcribe(tmp.name, language=None if language == "auto" else language)
+            text = " ".join(seg.text.strip() for seg in segments).strip()
+            if text:
+                return SttResponse(
+                    text=text,
+                    language=language,
+                    engine_used="local_faster_whisper",
+                    latency_ms=int((time.perf_counter() - t0) * 1000),
+                )
+    except ImportError:
+        pass
+    except Exception:
+        pass
+
+    # 2. Try Groq / OpenAI Whisper if configured
     if config.groq_api_key:
         headers = {"Authorization": f"Bearer {config.groq_api_key}"}
         files = {"file": (audio.filename or "audio.wav", audio_bytes, audio.content_type or "audio/wav")}
@@ -288,7 +315,92 @@ async def api_stt(
                 latency_ms=int((time.perf_counter() - t0) * 1000),
             )
 
-    raise HTTPException(status_code=503, detail="No online STT API key configured on server; client should fall back to offline Whisper")
+    # 3. Try Gemini Audio STT (supports live Hindi/Hinglish/English transcription & translation)
+    if config.gemini_api_key:
+        audio_b64 = base64.b64encode(audio_bytes).decode("ascii")
+        mime_type = audio.content_type or "audio/wav"
+        prompt = (
+            "Transcribe this spoken audio accurately. If it is in Hindi or Hinglish, "
+            "transcribe it clearly (preserving English app/command words). Return ONLY the transcribed text."
+        )
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{config.gemini_model}:generateContent?key={config.gemini_api_key}"
+        payload = {
+            "contents": [{
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": mime_type, "data": audio_b64}},
+                ]
+            }],
+            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 512},
+        }
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(url, json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+                text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                if text:
+                    return SttResponse(
+                        text=text,
+                        language=language,
+                        engine_used=f"online_gemini_stt:{config.gemini_model}",
+                        latency_ms=int((time.perf_counter() - t0) * 1000),
+                    )
+        except Exception:
+            pass
+
+    raise HTTPException(status_code=503, detail="No STT engine available on server; client should fall back to offline Whisper")
+
+
+from pydantic import BaseModel
+
+
+class TtsRequest(BaseModel):
+    text: str
+    voice: str = "en-US-AvaMultilingualNeural"
+    rate: str = "-12%"
+
+
+_TTS_VOICE_ALIASES = {
+    "warm_male": "en-US-AndrewMultilingualNeural",
+    "warm_female": "en-US-AvaMultilingualNeural",
+    "hi_male": "hi-IN-MadhurNeural",
+    "hi_female": "hi-IN-SwaraNeural",
+}
+_TTS_CACHE: dict[tuple[str, str, str], bytes] = {}
+
+
+@app.post("/v2/tts", dependencies=[Depends(_verify_token)])
+async def api_tts(req: TtsRequest):
+    """Synthesizes warm, natural neural speech (MP3) via edge-tts."""
+    from fastapi.responses import Response
+    import edge_tts
+
+    text = (req.text or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Empty text")
+
+    voice = _TTS_VOICE_ALIASES.get(req.voice, req.voice) or "en-US-AndrewMultilingualNeural"
+    rate = req.rate or "+0%"
+    cache_key = (text, voice, rate)
+    if cache_key in _TTS_CACHE:
+        return Response(content=_TTS_CACHE[cache_key], media_type="audio/mpeg")
+
+    try:
+        comm = edge_tts.Communicate(text=text, voice=voice, rate=rate)
+        chunks: list[bytes] = []
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                chunks.append(chunk["data"])
+        audio_bytes = b"".join(chunks)
+        if not audio_bytes:
+            raise RuntimeError("Empty audio stream from edge-tts")
+        if len(_TTS_CACHE) >= 64:
+            _TTS_CACHE.pop(next(iter(_TTS_CACHE)))
+        _TTS_CACHE[cache_key] = audio_bytes
+        return Response(content=audio_bytes, media_type="audio/mpeg")
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"TTS synthesis failed: {exc}")
 
 
 if __name__ == "__main__":

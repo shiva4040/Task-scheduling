@@ -154,17 +154,18 @@ class BotSettingsViewModel(
 
     fun autoDiscoverV2Server() {
         viewModelScope.launch {
-            _v2ServerStatus.value = "Searching LAN..."
-            val result = V2ServerDiscovery.discoverServerUrl(expectedToken = preferences.value.v2ServerToken)
+            _v2ServerStatus.value = "Searching local Wi-Fi..."
+            val result = V2ServerDiscovery.discoverServer()
             result.fold(
-                onSuccess = { foundUrl ->
-                    updatePreferences(preferences.value.copy(v2ServerUrl = foundUrl))
+                onSuccess = { found ->
+                    val newToken = found.token.ifBlank { preferences.value.v2ServerToken }
+                    updatePreferences(preferences.value.copy(v2ServerUrl = found.url, v2ServerToken = newToken))
                     val ctx = DeviceContextProvider.collect(context)
-                    v2Client.registerDevice(foundUrl, ctx, preferences.value.v2ServerToken)
-                    _v2ServerStatus.value = "Found & Verified: $foundUrl (${ctx.manufacturer} ${ctx.model})"
+                    v2Client.registerDevice(found.url, ctx, newToken)
+                    _v2ServerStatus.value = "Connected (${found.url})"
                 },
                 onFailure = { err ->
-                    _v2ServerStatus.value = "Discovery failed: ${err.message ?: "No server found"}"
+                    _v2ServerStatus.value = "Offline: ${err.message ?: "No server found"}"
                 }
             )
         }
@@ -172,13 +173,18 @@ class BotSettingsViewModel(
 
     fun testV2ServerConnection() {
         viewModelScope.launch {
-            _v2ServerStatus.value = "Checking..."
-            val url = preferences.value.v2ServerUrl
+            _v2ServerStatus.value = "Checking server..."
+            val discovered = V2ServerDiscovery.discoverServer().getOrNull()
+            val url = discovered?.url ?: preferences.value.v2ServerUrl
+            val token = discovered?.token?.ifBlank { null } ?: preferences.value.v2ServerToken
+            if (discovered != null && (url != preferences.value.v2ServerUrl || token != preferences.value.v2ServerToken)) {
+                updatePreferences(preferences.value.copy(v2ServerUrl = url, v2ServerToken = token))
+            }
             val result = v2Client.checkHealth(url)
             if (result.isSuccess) {
                 val info = result.getOrThrow()
                 val ctx = DeviceContextProvider.collect(context)
-                v2Client.registerDevice(url, ctx, preferences.value.v2ServerToken)
+                v2Client.registerDevice(url, ctx, token)
                 _v2ServerStatus.value = "Connected (v${info.version} • ${info.modelMode} • ${ctx.model})"
             } else {
                 _v2ServerStatus.value = "Offline / Unreachable"

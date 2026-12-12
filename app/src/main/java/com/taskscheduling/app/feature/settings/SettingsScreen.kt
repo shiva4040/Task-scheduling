@@ -166,24 +166,42 @@ fun SettingsScreen(
             }
         }
 
-        // 1b. Dedicated v2.1 Laptop Server Connection Card (Top of Settings)
+        // 1b. Dedicated v2.1 Auto-Connect Server Indicator Card (Top of Settings)
         val botRepo = remember { BotSettingsRepository.getInstance(context) }
         val botPrefs by botRepo.botPreferences.collectAsState()
         val scope = rememberCoroutineScope()
         val v2Client = remember { V2ServerClient() }
-        var serverToken by remember(botPrefs.v2ServerToken) { mutableStateOf(botPrefs.v2ServerToken) }
-        var serverUrl by remember(botPrefs.v2ServerUrl) { mutableStateOf(botPrefs.v2ServerUrl) }
-        var geminiApiKey by remember(botPrefs.geminiApiKey) { mutableStateOf(botPrefs.geminiApiKey) }
-        val directGeminiClient = remember { com.taskscheduling.app.v2.DirectGeminiClient() }
-        var geminiStatus by remember {
-            mutableStateOf(
-                if (botPrefs.geminiApiKey.isNotBlank()) "Key saved • Tap Test Gemini API"
-                else "Paste your Gemini API key and tap Test Gemini API"
-            )
-        }
-        var geminiConnected by remember { mutableStateOf(false) }
-        var serverStatus by remember { mutableStateOf("Tap Test Server or Auto-Find") }
+        var serverStatus by remember { mutableStateOf("Tap Test Server to check") }
         var isConnected by remember { mutableStateOf(false) }
+
+        val runAutoDiscoverAndTest: () -> Unit = {
+            scope.launch {
+                serverStatus = "Searching local Wi-Fi..."
+                val discovered = V2ServerDiscovery.discoverServer().getOrNull()
+                val targetUrl = discovered?.url ?: botPrefs.v2ServerUrl
+                val targetToken = discovered?.token?.ifBlank { null } ?: botPrefs.v2ServerToken
+                if (discovered != null) {
+                    botRepo.updatePreferences(botPrefs.copy(v2ServerUrl = targetUrl, v2ServerToken = targetToken))
+                }
+                val res = v2Client.checkHealth(targetUrl)
+                res.fold(
+                    onSuccess = { info ->
+                        val dev = DeviceContextProvider.collect(context)
+                        v2Client.registerDevice(targetUrl, dev, targetToken)
+                        isConnected = true
+                        serverStatus = "Connected • $targetUrl (v${info.version})"
+                    },
+                    onFailure = {
+                        isConnected = false
+                        serverStatus = "Offline / Unreachable"
+                    }
+                )
+            }
+        }
+
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            runAutoDiscoverAndTest()
+        }
 
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -193,47 +211,21 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "AI Laptop Server",
+                        text = "AI Server Connection",
                         color = colors.textPrimary,
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = if (isConnected) "CONNECTED" else "DISCONNECTED",
+                        text = if (isConnected) "● CONNECTED" else "● DISCONNECTED",
                         color = if (isConnected) GlassEmerald else colors.textTertiary,
-                        fontSize = 10.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                OutlinedTextField(
-                    value = serverToken,
-                    onValueChange = {
-                        serverToken = it
-                        botRepo.updatePreferences(botPrefs.copy(v2ServerToken = it.trim()))
-                    },
-                    label = { Text("Pairing Token (X-TS-Token)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = {
-                        serverUrl = it
-                        botRepo.updatePreferences(botPrefs.copy(v2ServerUrl = it.trim()))
-                    },
-                    label = { Text("Server URL (e.g. http://192.168.31.74:8000)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(text = serverStatus, color = colors.textSecondary, fontSize = 11.5.sp)
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -242,160 +234,8 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Glass3DButton(
-                        text = "Auto-Find",
-                        onClick = {
-                            scope.launch {
-                                serverStatus = "Searching Wi-Fi..."
-                                val res = V2ServerDiscovery.discoverServerUrl(expectedToken = serverToken.trim())
-                                res.fold(
-                                    onSuccess = { url ->
-                                        serverUrl = url
-                                        botRepo.updatePreferences(botPrefs.copy(v2ServerUrl = url, v2ServerToken = serverToken.trim()))
-                                        val dev = DeviceContextProvider.collect(context)
-                                        v2Client.registerDevice(url, dev, serverToken.trim())
-                                        isConnected = true
-                                        serverStatus = "Connected: $url (${dev.model})"
-                                    },
-                                    onFailure = { err ->
-                                        isConnected = false
-                                        serverStatus = "Not found (${err.message ?: "timeout"})"
-                                    }
-                                )
-                            }
-                        }
-                    )
-                    Glass3DButton(
                         text = "Test Server",
-                        onClick = {
-                            scope.launch {
-                                serverStatus = "Checking..."
-                                val cleanUrl = serverUrl.trim()
-                                val res = v2Client.checkHealth(cleanUrl)
-                                res.fold(
-                                    onSuccess = { info ->
-                                        val dev = DeviceContextProvider.collect(context)
-                                        v2Client.registerDevice(cleanUrl, dev, serverToken.trim())
-                                        isConnected = true
-                                        serverStatus = "Connected (v${info.version} • ${info.modelMode})"
-                                    },
-                                    onFailure = {
-                                        isConnected = false
-                                        serverStatus = "Offline / Unreachable"
-                                    }
-                                )
-                            }
-                        }
-                    )
-                }
-            }
-        }
-
-        // 1b-2. Dedicated Direct Gemini API Box (No Local Server Required)
-        val isDirectActive = botPrefs.v2ModelMode.equals("direct_gemini", ignoreCase = true)
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Direct Gemini API (No Server)",
-                        color = colors.textPrimary,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = when {
-                            geminiConnected -> "CONNECTED"
-                            isDirectActive && geminiApiKey.isNotBlank() -> "ACTIVE"
-                            else -> "NOT TESTED"
-                        },
-                        color = when {
-                            geminiConnected -> GlassEmerald
-                            isDirectActive && geminiApiKey.isNotBlank() -> GlassEmerald
-                            else -> colors.textTertiary
-                        },
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                OutlinedTextField(
-                    value = geminiApiKey,
-                    onValueChange = {
-                        geminiApiKey = it
-                        geminiConnected = false
-                        botRepo.updatePreferences(
-                            botPrefs.copy(
-                                geminiApiKey = it.trim(),
-                                v2ModelMode = "direct_gemini"
-                            )
-                        )
-                    },
-                    label = { Text("Gemini API Key (Hidden)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(text = geminiStatus, color = colors.textSecondary, fontSize = 11.5.sp)
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Glass3DButton(
-                        text = "Test Gemini API",
-                        onClick = {
-                            scope.launch {
-                                val cleanKey = geminiApiKey.trim()
-                                if (cleanKey.isBlank()) {
-                                    geminiConnected = false
-                                    geminiStatus = "Enter your Gemini API key first"
-                                    return@launch
-                                }
-                                botRepo.updatePreferences(
-                                    botPrefs.copy(
-                                        geminiApiKey = cleanKey,
-                                        v2ModelMode = "direct_gemini"
-                                    )
-                                )
-                                geminiStatus = "Testing Gemini API..."
-                                val res = directGeminiClient.testConnection(cleanKey)
-                                res.fold(
-                                    onSuccess = { msg ->
-                                        geminiConnected = true
-                                        geminiStatus = msg
-                                    },
-                                    onFailure = { err ->
-                                        geminiConnected = false
-                                        geminiStatus = "Failed: ${err.message ?: "Unknown error"}"
-                                    }
-                                )
-                            }
-                        }
-                    )
-                    Glass3DButton(
-                        text = if (isDirectActive) "Mode: Direct" else "Use Direct API",
-                        onClick = {
-                            botRepo.updatePreferences(
-                                botPrefs.copy(
-                                    geminiApiKey = geminiApiKey.trim(),
-                                    v2ModelMode = "direct_gemini"
-                                )
-                            )
-                            geminiStatus = if (geminiApiKey.isNotBlank()) {
-                                "Direct Gemini API mode enabled (local server bypassed)"
-                            } else {
-                                "Direct mode selected • Paste API key above"
-                            }
-                        }
+                        onClick = runAutoDiscoverAndTest
                     )
                 }
             }

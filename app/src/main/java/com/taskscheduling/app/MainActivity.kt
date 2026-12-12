@@ -46,7 +46,6 @@ class MainActivity : ComponentActivity() {
     private val navigationTargetState = mutableStateOf<NavigationTarget?>(null)
     private val hasOverlayPermissionState = mutableStateOf(false)
     private val hasAccessibilityState = mutableStateOf(false)
-    private val startupDialogDismissedState = mutableStateOf(false)
 
     private val runtimePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -65,7 +64,6 @@ class MainActivity : ComponentActivity() {
             TaskSchedulingApp(
                 navigationTargetState = navigationTargetState
             )
-            StartupPermissionsDialog()
         }
     }
 
@@ -92,112 +90,6 @@ class MainActivity : ComponentActivity() {
     private fun refreshSpecialPermissionStates() {
         hasOverlayPermissionState.value = Settings.canDrawOverlays(this)
         hasAccessibilityState.value = AccessibilityUtils.isAccessibilityServiceEnabled(this)
-    }
-
-    @Composable
-    private fun StartupPermissionsDialog() {
-        val overlayOk = hasOverlayPermissionState.value
-        val a11yOk = hasAccessibilityState.value
-        val botRepo = remember { BotSettingsRepository.getInstance(this) }
-        var apiKeyInput by remember { mutableStateOf(botRepo.getPreferences().geminiApiKey) }
-        val needsKey = apiKeyInput.isBlank()
-
-        if (startupDialogDismissedState.value || (overlayOk && a11yOk && !needsKey)) return
-
-        AlertDialog(
-            onDismissRequest = { startupDialogDismissedState.value = true },
-            title = {
-                Text(
-                    text = "Setup Permissions for Gemini Control",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Allow these permissions so Gemini API can take screenshots, show the animated dot, and control gestures automatically:",
-                        fontSize = 13.sp
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = if (a11yOk) "✓ Accessibility Service" else "• Accessibility Service",
-                            fontWeight = FontWeight.Medium
-                        )
-                        if (!a11yOk) {
-                            OutlinedButton(onClick = { AccessibilityUtils.openAccessibilitySettings(this@MainActivity) }) {
-                                Text("Allow")
-                            }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = if (overlayOk) "✓ Display Over Apps" else "• Display Over Apps",
-                            fontWeight = FontWeight.Medium
-                        )
-                        if (!overlayOk) {
-                            OutlinedButton(onClick = {
-                                val intent = Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:$packageName")
-                                )
-                                startActivity(intent)
-                            }) {
-                                Text("Allow")
-                            }
-                        }
-                    }
-                    if (needsKey) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        OutlinedTextField(
-                            value = apiKeyInput,
-                            onValueChange = {
-                                apiKeyInput = it
-                                botRepo.updatePreferences(
-                                    botRepo.getPreferences().copy(
-                                        geminiApiKey = it.trim(),
-                                        v2ModelMode = "direct_gemini"
-                                    )
-                                )
-                            },
-                            label = { Text("Gemini API Key (Hidden)") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    if (!a11yOk) {
-                        AccessibilityUtils.openAccessibilitySettings(this@MainActivity)
-                    } else if (!overlayOk) {
-                        startActivity(
-                            Intent(
-                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:$packageName")
-                            )
-                        )
-                    } else {
-                        startupDialogDismissedState.value = true
-                    }
-                }) {
-                    Text(if (!a11yOk || !overlayOk) "Grant Next" else "Ready")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { startupDialogDismissedState.value = true }) {
-                    Text("Later")
-                }
-            }
-        )
     }
 
     override fun onNewIntent(intent: Intent) {

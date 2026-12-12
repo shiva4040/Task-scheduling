@@ -1,0 +1,594 @@
+"""Pure Vision-Model Planning & Accessibility Snapping Engine.
+
+Relies on the fine-tuned local Qwen2.5-VL + OmniParser model (via local_vision.py)
+for all step planning, workflow planning, and outcome verification—with zero
+hardcoded app rules—while preserving Accessibility coordinate snapping and
+screen-bounds clamping for tap accuracy.
+"""
+
+import asyncio
+import json
+import logging
+import re
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from config import ModelMode, config
+from models import (
+    DeviceContext,
+    GestureParameters,
+    PlannedStepResponse,
+    PlanStepRequest,
+    PlanWorkflowRequest,
+    PlanWorkflowResponse,
+    RefreshWorkflowRequest,
+    RefreshWorkflowResponse,
+    UiNode,
+    ValidateIntentRequest,
+    ValidateIntentResponse,
+    VerifyActionRequest,
+    VerifyActionResponse,
+)
+
+log = logging.getLogger("vision_engine")
+
+SUPPORTED_GESTURES = (
+    "LAUNCH_APP", "TAP", "DOUBLE_TAP", "LONG_PRESS",
+    "SWIPE_UP", "SWIPE_DOWN", "SWIPE_LEFT", "SWIPE_RIGHT", "SCROLL",
+    "PINCH_IN", "PINCH_OUT", "BACK", "WAIT", "VERIFY_SCREEN",
+    "HOME", "TEXT_INPUT", "DONE",
+)
+
+EXECUTION_MODE_TIMING = {
+    "slow": {"tap_ms": 180, "long_press_ms": 1100, "swipe_ms": 700, "pinch_ms": 750, "wait_after_ms": 1500},
+    "normal": {"tap_ms": 110, "long_press_ms": 800, "swipe_ms": 380, "pinch_ms": 420, "wait_after_ms": 800},
+    "fast": {"tap_ms": 70, "long_press_ms": 600, "swipe_ms": 200, "pinch_ms": 250, "wait_after_ms": 350},
+}
+
+_GESTURE_ALIASES = {
+    "OPEN_APP": "LAUNCH_APP", "START_APP": "LAUNCH_APP", "LAUNCH": "LAUNCH_APP",
+    "CLICK": "TAP", "PRESS": "TAP", "TYPE": "TEXT_INPUT", "INPUT": "TEXT_INPUT",
+    "SWIPE": "SWIPE_UP", "DRAG": "SWIPE_UP", "FINISH": "DONE", "COMPLETE": "DONE",
+}
+
+_COORD_ACTIONS = (
+    "TAP", "DOUBLE_TAP", "LONG_PRESS", "SWIPE_UP", "SWIPE_DOWN",
+    "SWIPE_LEFT", "SWIPE_RIGHT", "SCROLL", "PINCH_IN", "PINCH_OUT",
+)
+
+_SENSITIVE_RE = re.compile(
+    r"\b(?:developer options|usb debugging|factory reset|reset network|wipe data|format|delete|uninstall|clear all|pin|password)\b",
+    re.IGNORECASE,
+)
+
+
+def _ms_since(t0: float) -> int:
+    return int((time.perf_counter() - t0) * 1000)
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        if value is None or isinstance(value, bool):
+            return default
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    try:
+        if value is None or isinstance(value, bool):
+            return default
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _has_valid_center(n: UiNode) -> bool:
+    return (n.center_x or 0) > 0 and (n.center_y or 0) > 0
+
+
+def _node_label(n: UiNode) -> str:
+    return f"{n.text or ''} {n.content_desc or ''}".strip().lower()
+
+
+def _format_nodes_for_prompt(nodes: List[UiNode], limit: int = 45) -> str:
+    lines: List[str] = []
+    for n in nodes or []:
+        if len(lines) >= limit:
+            break
+        rid_tail = (n.resource_id or "").split("/")[-1]
+        label = n.text or n.content_desc or rid_tail
+        if not label and not n.clickable and not n.scrollable:
+            continue
+        lines.append(
+            f"[{len(lines)}] label='{(label or '')[:60]}' clickable={n.clickable} "
+            f"scrollable={n.scrollable} center=({n.center_x},{n.center_y}) bounds={n.bounds}"
+        )
+    return "\n".join(lines) if lines else "(No accessibility nodes captured)"
+
+
+def _find_ui_node_for_target(target: str, ui_nodes: List[UiNode], prefer_clickable: bool = True) -> Optional[UiNode]:
+    """Accuracy snapping: finds the best Accessibility UiNode for a model's target label."""
+    t_low = (target or "").strip().lower()
+    if not t_low or not ui_nodes:
+        return None
+    suffixes = (" tab", " button", " btn", " icon", " link", " tile", " switch", " toggle")
+    t_clean = t_low
+    for suf in suffixes:
+        if t_clean.endswith(suf) and len(t_clean) > len(suf):
+            t_clean = t_clean[: -len(suf)].strip()
+            break
+    # Remove parenthetical hints like "multiply (x)" -> "multiply"
+    t_noparen = re.sub(r"\s*\([^)]*\)", "", t_clean).strip()
+    symbol_aliases = {
+        "multiply": ("×", "*", "x", "multiplication"),
+        "times": ("×", "*", "x"),
+        "divide": ("÷", "/", "division"),
+        "plus": ("+", "add"),
+        "add": ("+", "plus"),
+        "minus": ("−", "-", "subtract"),
+        "subtract": ("−", "-", "minus"),
+        "equals": ("=", "equal"),
+        "equal": ("=", "equals"),
+        "percent": ("%",),
+        "clear": ("c", "ac"),
+    }
+    alias_targets = set(symbol_aliases.get(t_noparen, ()))
+    t_tokens = [w for w in re.split(r"[^a-z0-9]+", t_clean) if len(w) >= 2]
+
+    best_score = 0.0
+    best_area = 10 ** 12
+    best_node: Optional[UiNode] = None
+    for n in ui_nodes:
+        if not _has_valid_center(n):
+            continue
+        lbl = _node_label(n)
+        if not lbl:
+            continue
+        n_txt = (n.text or "").strip().lower()
+        n_desc = (n.content_desc or "").strip().lower()
+        score = 0.0
+        if lbl in (t_low, t_clean, t_noparen) or n_txt in (t_low, t_clean, t_noparen) or n_desc in (t_low, t_clean, t_noparen):
+            score = 100.0
+        elif alias_targets and (lbl in alias_targets or n_txt in alias_targets or n_desc in alias_targets):
+            score = 98.0
+        elif len(t_clean) >= 2 and t_clean in lbl:
+            score = 75.0 - min(len(lbl) - len(t_clean), 40) * 0.2
+        elif t_tokens:
+            hits = sum(1 for tok in t_tokens if tok in lbl)
+            if hits == len(t_tokens):
+                score = 60.0
+            elif hits > 0 and len(t_tokens) >= 2:
+                score = 35.0 * (hits / len(t_tokens))
+        if score <= 0:
+            continue
+        if prefer_clickable and n.clickable:
+            score += 8.0
+        b = getattr(n, "bounds", None) or []
+        area = max(1, (b[2] - b[0]) * (b[3] - b[1])) if len(b) == 4 and b[2] > b[0] and b[3] > b[1] else 10 ** 11
+        if score > best_score or (score == best_score and area < best_area):
+            best_score, best_area, best_node = score, area, n
+    return best_node if best_score >= 35.0 else None
+
+
+def _extract_target_hint(step: PlannedStepResponse) -> str:
+    """Extracts a clean UI target label from target_element or step label."""
+    if step.target_element:
+        return step.target_element.strip()
+    lbl = (step.label or "").strip()
+    for prefix in (
+        "Scroll App Drawer for ",
+        "Scroll to find ",
+        "Scroll for ",
+        "Find ",
+        "Tap ",
+        "Click ",
+        "Press ",
+        "Open ",
+    ):
+        if lbl.lower().startswith(prefix.lower()):
+            lbl = lbl[len(prefix) :].strip()
+            break
+    return lbl
+
+
+def _snap_and_clamp(
+    step: PlannedStepResponse,
+    ui_nodes: List[UiNode],
+    ctx: DeviceContext,
+    allow_ungrounded_tap: bool = False,
+) -> PlannedStepResponse:
+    """Grounds actions to live Accessibility UiNode bounds, then clamps to screen dimensions."""
+    if ui_nodes:
+        hint = _extract_target_hint(step)
+        if hint:
+            node = _find_ui_node_for_target(hint, ui_nodes, prefer_clickable=True)
+            if node is not None:
+                # If the model hallucinated SWIPE_UP/DOWN even though the target is already visible,
+                # convert directly to a precise TAP on that live UI node center.
+                if step.action_type in ("SWIPE_UP", "SWIPE_DOWN") and (
+                    "scroll" in (step.label or "").lower()
+                    or "app drawer" in (step.label or "").lower()
+                    or "find" in (step.label or "").lower()
+                ):
+                    step.action_type = "TAP"
+                    step.gesture_type = "TAP"
+                    step.end_x = None
+                    step.end_y = None
+                    step.target_element = _node_label(node)
+                    step.explanation = f"Grounded directly to visible UI element '{_node_label(node)}' center."
+                    if step.gesture_parameters is not None:
+                        step.gesture_parameters.end_x = None
+                        step.gesture_parameters.end_y = None
+                if step.action_type == "TAP":
+                    step.x = node.center_x
+                    step.y = node.center_y
+                    step.target_element = step.target_element or _node_label(node)
+
+    max_w = max(ctx.screen_width, 1)
+    max_h = max(ctx.screen_height, 1)
+    if step.action_type in _COORD_ACTIONS:
+        step.x = max(0, min(step.x, max_w - 1))
+        step.y = max(0, min(step.y, max_h - 1))
+        if step.gesture_parameters is not None:
+            step.gesture_parameters.start_x = step.x
+            step.gesture_parameters.start_y = step.y
+        if step.end_x is not None:
+            step.end_x = max(0, min(step.end_x, max_w - 1))
+            if step.gesture_parameters is not None:
+                step.gesture_parameters.end_x = step.end_x
+        if step.end_y is not None:
+            step.end_y = max(0, min(step.end_y, max_h - 1))
+            if step.gesture_parameters is not None:
+                step.gesture_parameters.end_y = step.end_y
+        if not allow_ungrounded_tap and step.action_type in ("TAP", "DOUBLE_TAP", "LONG_PRESS") and step.x == 0 and step.y == 0:
+            step.action_type = step.gesture_type = "WAIT"
+            step.explanation = (step.explanation or "") + " (no valid coordinates)"
+    return step
+
+
+def _normalize_gesture(raw: Any) -> str:
+    g = str(raw or "").strip().upper().replace(" ", "_")
+    g = _GESTURE_ALIASES.get(g, g)
+    return g if g in SUPPORTED_GESTURES else ""
+
+
+def _dict_to_step(
+    parsed: dict,
+    engine_used: str,
+    latency_ms: int,
+    step_index: int = 1,
+    execution_mode: str = "slow",
+    used_vision: bool = True,
+    goal: str = "",
+) -> PlannedStepResponse:
+    timing = EXECUTION_MODE_TIMING.get(execution_mode, EXECUTION_MODE_TIMING["slow"])
+    parsed = dict(parsed or {})
+    action = (
+        _normalize_gesture(parsed.get("action_type"))
+        or _normalize_gesture(parsed.get("gesture_type"))
+        or _normalize_gesture(parsed.get("gesture"))
+        or "WAIT"
+    )
+    gesture = (
+        _normalize_gesture(parsed.get("gesture_type"))
+        or _normalize_gesture(parsed.get("gesture"))
+        or action
+    )
+    is_done = bool(parsed.get("is_done", False)) or action == "DONE"
+
+    gp_raw = parsed.get("gesture_parameters") if isinstance(parsed.get("gesture_parameters"), dict) else {}
+    x = _safe_int(parsed.get("x"), _safe_int(gp_raw.get("start_x")))
+    y = _safe_int(parsed.get("y"), _safe_int(gp_raw.get("start_y")))
+    end_x_raw = parsed.get("end_x") if parsed.get("end_x") is not None else gp_raw.get("end_x")
+    end_y_raw = parsed.get("end_y") if parsed.get("end_y") is not None else gp_raw.get("end_y")
+    end_x = _safe_int(end_x_raw) if end_x_raw is not None else None
+    end_y = _safe_int(end_y_raw) if end_y_raw is not None else None
+
+    is_swipe = gesture in ("SWIPE_UP", "SWIPE_DOWN", "SWIPE_LEFT", "SWIPE_RIGHT", "SCROLL")
+    default_dur = (
+        timing["long_press_ms"] if gesture == "LONG_PRESS"
+        else timing["pinch_ms"] if gesture in ("PINCH_IN", "PINCH_OUT")
+        else timing["swipe_ms"] if is_swipe
+        else timing["tap_ms"]
+    )
+    dur_ms = max(50, min(_safe_int(gp_raw.get("duration_ms"), _safe_int(parsed.get("duration_ms"), default_dur)) or default_dur, 5000))
+    gp = GestureParameters(
+        direction=gp_raw.get("direction"),
+        duration_ms=dur_ms,
+        start_x=x,
+        start_y=y,
+        end_x=end_x,
+        end_y=end_y,
+        target_area=gp_raw.get("target_area"),
+        tap_count=max(1, min(_safe_int(gp_raw.get("tap_count"), 2 if gesture == "DOUBLE_TAP" else 1), 10)),
+        pinch_scale=_safe_float(gp_raw.get("pinch_scale")) if gp_raw.get("pinch_scale") is not None else None,
+        scroll_strategy=gp_raw.get("scroll_strategy"),
+        max_scroll_attempts=max(1, min(_safe_int(gp_raw.get("max_scroll_attempts"), 5 if is_swipe else 1), 12)),
+        step_fraction=_safe_float(gp_raw.get("step_fraction")) if gp_raw.get("step_fraction") is not None else (0.45 if is_swipe else None),
+    )
+    target_ui = parsed.get("target_ui_element") or parsed.get("target_element") or parsed.get("target")
+    confidence = max(0.0, min(_safe_float(parsed.get("confidence"), 0.85) or 0.85, 1.0))
+    return PlannedStepResponse(
+        step_number=_safe_int(parsed.get("step_number") or parsed.get("step"), step_index) or step_index,
+        expected_screen=str(parsed.get("expected_screen") or ""),
+        target_ui_element=target_ui,
+        action_type=action,
+        gesture_type=gesture,
+        gesture_parameters=gp,
+        expected_result=str(parsed.get("expected_result") or parsed.get("description") or parsed.get("explanation") or ""),
+        verification_condition=str(parsed.get("verification_condition") or ""),
+        x=x,
+        y=y,
+        end_x=end_x,
+        end_y=end_y,
+        text_input=parsed.get("text_input"),
+        duration_ms=dur_ms,
+        wait_after_ms=_safe_int(parsed.get("wait_after_ms"), timing["wait_after_ms"]) or timing["wait_after_ms"],
+        label=str(parsed.get("label") or target_ui or action),
+        explanation=str(parsed.get("explanation") or parsed.get("description") or ""),
+        target_element=target_ui,
+        confidence=confidence,
+        is_done=is_done,
+        is_error=False,
+        used_vision_fallback=used_vision,
+        requires_confirmation=bool(parsed.get("requires_confirmation", bool(_SENSITIVE_RE.search(goal or "")))),
+        engine_used=engine_used,
+        latency_ms=latency_ms,
+    )
+
+
+async def _run_local_model(prompt: str, screenshot_b64: Optional[str], use_omniparser: bool = True) -> Tuple[dict, str]:
+    import local_vision
+    if not local_vision.is_available():
+        raise RuntimeError("Local Qwen2.5-VL + OmniParser engine is unavailable")
+    return await asyncio.to_thread(local_vision.analyze_sync, prompt, screenshot_b64, use_omniparser)
+
+
+def _build_step_prompt(req: PlanStepRequest) -> str:
+    ctx = req.device_context
+    history_text = "\n".join(
+        f"  Step {h.step_number}: {h.action_type} '{h.label}' at ({h.x},{h.y})"
+        for h in req.history
+    ) or "  (None yet)"
+    return f"""You are an Android UI automation vision model.
+User Goal: "{req.goal}"
+Device: {ctx.manufacturer} {ctx.model} | UI Skin: {ctx.ui_skin} | Android {ctx.android_version} | Screen: {ctx.screen_width}x{ctx.screen_height}
+Step Index: {req.step_index} / {req.max_steps}
+
+Previous Steps:
+{history_text}
+
+Current Screen UI Elements (Accessibility):
+{_format_nodes_for_prompt(req.ui_nodes)}
+
+Decide ONLY the single NEXT action to complete the User Goal.
+Return STRICT JSON only:
+{{
+  "step_number": {req.step_index},
+  "expected_screen": "<screen name>",
+  "target_ui_element": "<element text/content_desc or null>",
+  "action_type": "TAP | DOUBLE_TAP | LONG_PRESS | SWIPE_UP | SWIPE_DOWN | SWIPE_LEFT | SWIPE_RIGHT | BACK | HOME | TEXT_INPUT | WAIT | DONE",
+  "gesture_type": "<same gesture>",
+  "expected_result": "<what should happen or final answer if DONE>",
+  "x": <int>, "y": <int>,
+  "end_x": <int or null>, "end_y": <int or null>,
+  "text_input": <string or null>,
+  "label": "<short step name>",
+  "explanation": "<why this step>",
+  "target_element": "<matched element label or null>",
+  "confidence": <float 0..1>,
+  "is_done": <true if goal achieved, else false>
+}}"""
+
+
+async def plan_next_step(req: PlanStepRequest) -> PlannedStepResponse:
+    t0 = time.perf_counter()
+    prompt = _build_step_prompt(req)
+    use_omni = len(req.ui_nodes or []) < 6
+    try:
+        parsed, eng = await _run_local_model(prompt, req.screenshot_base64, use_omniparser=use_omni)
+        if parsed.get("action_type"):
+            step = _dict_to_step(parsed, eng, _ms_since(t0), req.step_index, req.execution_mode, bool(req.screenshot_base64), req.goal)
+            return _snap_and_clamp(step, req.ui_nodes or [], req.device_context)
+    except Exception as exc:
+        log.error("plan_next_step failed: %r", exc)
+
+    return PlannedStepResponse(
+        step_number=req.step_index,
+        action_type="WAIT",
+        gesture_type="WAIT",
+        label="Wait",
+        explanation="Vision model returned no actionable step",
+        confidence=0.1,
+        is_done=False,
+        is_error=True,
+        engine_used="local_omniparser_qwen2.5vl_3b",
+        latency_ms=_ms_since(t0),
+    )
+
+
+async def verify_action_outcome(req: VerifyActionRequest) -> VerifyActionResponse:
+    t0 = time.perf_counter()
+    steps_summary = "\n".join(
+        f"  - Step {i + 1}: {s.action_type} '{s.label}' text={getattr(s, 'text_input', None)!r}"
+        for i, s in enumerate(req.executed_steps[-12:])
+    ) or "  (none)"
+    prompt = f"""Verify the FINAL outcome of an Android automation workflow.
+User Goal: "{req.goal}"
+Executed Steps:
+{steps_summary}
+Current Screen UI Elements:
+{_format_nodes_for_prompt(req.ui_nodes)}
+
+Return STRICT JSON:
+{{
+  "verified": true | false,
+  "confidence": <float 0..1>,
+  "reason": "<clear answer or result from screen in the user's language>",
+  "should_revise": true | false
+}}"""
+    try:
+        parsed, eng = await _run_local_model(prompt, req.screenshot_base64, use_omniparser=False)
+        if "verified" in parsed:
+            verified = bool(parsed["verified"])
+            return VerifyActionResponse(
+                verified=verified,
+                confidence=max(0.0, min(_safe_float(parsed.get("confidence"), 0.85), 1.0)),
+                reason=str(parsed.get("reason") or "Verified by vision model"),
+                should_revise=bool(parsed.get("should_revise", not verified)),
+                engine_used=eng,
+                latency_ms=_ms_since(t0),
+            )
+    except Exception as exc:
+        log.warning("verify_action_outcome failed: %r", exc)
+
+    return VerifyActionResponse(
+        verified=False,
+        confidence=0.5,
+        reason="Could not verify completion from screen",
+        should_revise=True,
+        engine_used="local_omniparser_qwen2.5vl_3b",
+        latency_ms=_ms_since(t0),
+    )
+
+
+async def validate_user_intent(req: ValidateIntentRequest) -> ValidateIntentResponse:
+    t0 = time.perf_counter()
+    raw = (req.goal or "").strip()
+    if len(raw) < 2 or not re.search(r"[a-zA-Z0-9\u0900-\u097F]", raw):
+        return ValidateIntentResponse(
+            valid=False, can_handle=False, understood_intent="",
+            clarification_needed="Input is empty or unclear.",
+            latency_ms=_ms_since(t0),
+        )
+    ctx = req.device_context
+    prompt = (
+        f"Device: {ctx.manufacturer} {ctx.model} ({ctx.ui_skin}, Android {ctx.android_version}).\n"
+        f"User Goal: \"{raw}\"\n"
+        "Generate concise ordered UI steps as STRICT JSON: "
+        '{"steps":[{"step":1,"gesture":"HOME","target":"Home Screen","description":"Go to Home Screen"}]}'
+    )
+    steps: List[str] = []
+    try:
+        parsed, _ = await _run_local_model(prompt, None, use_omniparser=False)
+        raw_steps = parsed.get("steps")
+        if isinstance(raw_steps, list):
+            for s in raw_steps[:12]:
+                if isinstance(s, dict):
+                    g = str(s.get("gesture") or "TAP").upper()
+                    t = str(s.get("target") or "").strip()
+                    d = str(s.get("description") or "").strip()
+                    steps.append(f"[{g}] {t}: {d}" if d else f"[{g}] {t}")
+                elif isinstance(s, str) and s.strip():
+                    steps.append(s.strip())
+    except Exception as exc:
+        log.warning("validate_user_intent failed: %r", exc)
+
+    if not steps:
+        steps = [f"[HOME] Home Screen: Return to Home Screen", f"[SWIPE_UP] App Drawer: Open App Drawer for '{raw}'"]
+    return ValidateIntentResponse(
+        valid=True, can_handle=True,
+        understood_intent=f"Automate '{raw}' on {ctx.manufacturer} {ctx.model}",
+        clarification_needed=None,
+        suggested_steps_preview=steps,
+        latency_ms=_ms_since(t0),
+    )
+
+
+def _expand_atomic_steps(steps: List[PlannedStepResponse], goal: str = "") -> List[PlannedStepResponse]:
+    """Splits any multi-digit purely numeric TAP target into single-digit TAP steps across all goals."""
+    expanded: List[PlannedStepResponse] = []
+    for st in steps:
+        tgt = (st.target_element or "").strip()
+        if st.action_type == "TAP" and re.fullmatch(r"\d{2,}", tgt):
+            for ch in tgt:
+                expanded.append(
+                    st.model_copy(update={
+                        "target_element": ch,
+                        "target_ui_element": ch,
+                        "label": ch,
+                        "explanation": f"Tap '{ch}'.",
+                        "expected_result": f"Digit '{ch}' entered.",
+                    })
+                )
+        else:
+            expanded.append(st)
+
+    for idx, st in enumerate(expanded, start=1):
+        expanded[idx - 1] = st.model_copy(update={"step_number": idx})
+    return expanded
+
+
+async def plan_full_workflow(req: PlanWorkflowRequest) -> PlanWorkflowResponse:
+    t0 = time.perf_counter()
+    ctx = req.device_context
+    device = f"{ctx.manufacturer} {ctx.model} ({ctx.ui_skin})"
+    prompt = (
+        f"Device: {ctx.manufacturer} {ctx.model} ({ctx.ui_skin}, Android {ctx.android_version}).\n"
+        f"User Goal: \"{req.goal}\"\n"
+        "Break the goal into ATOMIC, ONE-ACTION-PER-STEP sequential UI instructions. "
+        "Do NOT combine multiple taps or typing into one step; emit a separate step for each single button press, gesture, or screen read "
+        "(for example: HOME -> SWIPE_UP App Drawer -> TAP app icon -> TAP each digit/symbol/button separately -> TAP '=' -> READ result). "
+        "More clear steps is always better than fewer vague steps.\n"
+        "Return STRICT JSON only: "
+        '{"steps":[{"step":1,"gesture":"HOME","target":"Home Screen","description":"Go to Home Screen"}]}'
+    )
+    steps: List[PlannedStepResponse] = []
+    eng = "local_omniparser_qwen2.5vl_3b"
+    try:
+        parsed, eng = await _run_local_model(prompt, None, use_omniparser=False)
+        if parsed.get("is_conversational"):
+            return PlanWorkflowResponse(
+                goal=req.goal, device=device, execution_mode=req.execution_mode,
+                requires_confirmation=False, is_conversational=True,
+                chat_reply=str(parsed.get("chat_reply") or "Hello!"),
+                steps=[], engine_used=eng, latency_ms=_ms_since(t0),
+            )
+        raw_steps = parsed.get("steps")
+        if isinstance(raw_steps, list):
+            for idx, item in enumerate(raw_steps[: max(req.max_steps, 16)], start=1):
+                if isinstance(item, dict):
+                    st = _dict_to_step(item, eng, 0, idx, req.execution_mode, False, req.goal)
+                    steps.append(_snap_and_clamp(st, [], ctx, allow_ungrounded_tap=True))
+            steps = _expand_atomic_steps(steps, req.goal)
+    except Exception as exc:
+        log.warning("plan_full_workflow failed: %r", exc)
+
+    return PlanWorkflowResponse(
+        goal=req.goal, device=device, execution_mode=req.execution_mode,
+        requires_confirmation=bool(_SENSITIVE_RE.search(req.goal or "")),
+        is_conversational=False, chat_reply=None,
+        steps=steps, engine_used=eng, latency_ms=_ms_since(t0),
+    )
+
+
+async def refresh_cached_workflow(req: RefreshWorkflowRequest) -> RefreshWorkflowResponse:
+    """Checks a cached workflow during 24h silent refresh and snaps shifted coordinates."""
+    t0 = time.perf_counter()
+    updated: List[PlannedStepResponse] = []
+    needs_update = False
+    for step in req.steps:
+        new_x, new_y = step.x, step.y
+        if step.target_element and req.ui_nodes:
+            node = _find_ui_node_for_target(step.target_element.lower(), req.ui_nodes, prefer_clickable=True)
+            if node is not None and (node.center_x != step.x or node.center_y != step.y):
+                new_x, new_y = node.center_x, node.center_y
+                needs_update = True
+        try:
+            copy = step.model_copy(update={"x": new_x, "y": new_y, "engine_used": "vision_engine_refresh"})
+        except AttributeError:
+            copy = step.copy(update={"x": new_x, "y": new_y, "engine_used": "vision_engine_refresh"})
+        if copy.gesture_parameters is not None:
+            copy.gesture_parameters.start_x = new_x
+            copy.gesture_parameters.start_y = new_y
+        updated.append(copy)
+
+    return RefreshWorkflowResponse(
+        workflow_id=req.workflow_id,
+        needs_update=needs_update,
+        updated_steps=updated if needs_update else [],
+        reason="Updated shifted element coordinates" if needs_update else "All recorded coordinates verified",
+        latency_ms=_ms_since(t0),
+    )

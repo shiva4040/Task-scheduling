@@ -48,6 +48,7 @@ class PlanStepRequest(BaseModel):
     preferred_mode: Optional[str] = None
     execution_mode: str = "slow"  # slow | normal | fast
     vision_fallback_only: bool = True
+    planned_steps: List[str] = Field(default_factory=list)
 
 
 class GestureParameters(BaseModel):
@@ -106,6 +107,8 @@ class PlanWorkflowResponse(BaseModel):
     device: str
     execution_mode: str = "slow"
     requires_confirmation: bool = False
+    is_conversational: bool = False
+    chat_reply: Optional[str] = None
     steps: List[PlannedStepResponse] = Field(default_factory=list)
     engine_used: str = "local_hybrid"
     latency_ms: int = 0
@@ -157,6 +160,7 @@ class SttResponse(BaseModel):
 class ValidateIntentRequest(BaseModel):
     goal: str
     device_context: DeviceContext = Field(default_factory=DeviceContext)
+    preferred_mode: str = "local_hybrid"
 
 
 class ValidateIntentResponse(BaseModel):
