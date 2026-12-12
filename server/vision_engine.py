@@ -467,22 +467,32 @@ async def validate_user_intent(req: ValidateIntentRequest) -> ValidateIntentResp
     prompt = (
         f"Device: {ctx.manufacturer} {ctx.model} ({ctx.ui_skin}, Android {ctx.android_version}).\n"
         f"User Goal: \"{raw}\"\n"
-        "Generate concise ordered UI steps as STRICT JSON: "
+        "Break the goal into ATOMIC, ONE-ACTION-PER-STEP sequential UI instructions. "
+        "Do NOT combine multiple taps or typing into one step; emit a separate step for each single button press, gesture, or screen read "
+        "(for example: HOME -> SWIPE_UP App Drawer -> TAP app icon -> TAP each digit/symbol/button separately -> TAP '=' -> READ result). "
+        "Do NOT repeat the same action twice in a row. "
+        "Return STRICT JSON only: "
         '{"steps":[{"step":1,"gesture":"HOME","target":"Home Screen","description":"Go to Home Screen"}]}'
     )
     steps: List[str] = []
     try:
-        parsed, _ = await _run_local_model(prompt, None, use_omniparser=False)
+        parsed, eng = await _run_local_model(prompt, None, use_omniparser=False)
         raw_steps = parsed.get("steps")
         if isinstance(raw_steps, list):
-            for s in raw_steps[:12]:
-                if isinstance(s, dict):
-                    g = str(s.get("gesture") or "TAP").upper()
-                    t = str(s.get("target") or "").strip()
-                    d = str(s.get("description") or "").strip()
-                    steps.append(f"[{g}] {t}: {d}" if d else f"[{g}] {t}")
-                elif isinstance(s, str) and s.strip():
-                    steps.append(s.strip())
+            planned: List[PlannedStepResponse] = []
+            for idx, item in enumerate(raw_steps[:16], start=1):
+                if isinstance(item, dict):
+                    st = _dict_to_step(item, eng, 0, idx, "slow", False, raw)
+                    planned.append(_snap_and_clamp(st, [], ctx, allow_ungrounded_tap=True))
+                elif isinstance(item, str) and item.strip():
+                    steps.append(item.strip())
+            if planned:
+                planned = _expand_atomic_steps(planned, raw)
+                steps = [
+                    f"[{st.action_type}] {st.target_element or st.label}: {st.explanation}"
+                    if st.explanation else f"[{st.action_type}] {st.target_element or st.label}"
+                    for st in planned
+                ]
     except Exception as exc:
         log.warning("validate_user_intent failed: %r", exc)
 
@@ -498,7 +508,7 @@ async def validate_user_intent(req: ValidateIntentRequest) -> ValidateIntentResp
 
 
 def _expand_atomic_steps(steps: List[PlannedStepResponse], goal: str = "") -> List[PlannedStepResponse]:
-    """Splits any multi-digit purely numeric TAP target into single-digit TAP steps across all goals."""
+    """Splits any multi-digit purely numeric TAP target into single-digit TAP steps and drops duplicate non-digit repeats."""
     expanded: List[PlannedStepResponse] = []
     for st in steps:
         tgt = (st.target_element or "").strip()
@@ -514,6 +524,18 @@ def _expand_atomic_steps(steps: List[PlannedStepResponse], goal: str = "") -> Li
                     })
                 )
         else:
+            # Drop accidental consecutive duplicate non-digit steps (keep legitimate repeated digits like 1-4-4)
+            if expanded:
+                prev = expanded[-1]
+                prev_tgt = (prev.target_element or "").strip().lower()
+                cur_tgt = tgt.lower()
+                is_single_digit = bool(re.fullmatch(r"\d", cur_tgt))
+                if (
+                    not is_single_digit
+                    and prev.action_type == st.action_type
+                    and prev_tgt == cur_tgt
+                ):
+                    continue
             expanded.append(st)
 
     for idx, st in enumerate(expanded, start=1):
