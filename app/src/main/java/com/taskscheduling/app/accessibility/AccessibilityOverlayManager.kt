@@ -2548,18 +2548,15 @@ class AccessibilityOverlayManager(private val context: Context) {
     }
 
     fun setTouchBlockerBypassForGesture(bypass: Boolean) {
+        // Never leave a full-screen touch-blocking overlay active; keep screen touchable at all times.
         val runUpdate = Runnable {
             val blocker = activeTouchBlockerView ?: return@Runnable
             val params = activeTouchBlockerParams ?: return@Runnable
-            val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-            params.flags = if (bypass) {
-                baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            } else {
-                baseFlags
-            }
-            blocker.visibility = if (bypass) View.GONE else View.VISIBLE
+            blocker.visibility = View.GONE
             try {
                 windowManager.updateViewLayout(blocker, params)
             } catch (_: Exception) {}
@@ -2579,28 +2576,30 @@ class AccessibilityOverlayManager(private val context: Context) {
         val applyVisibility = Runnable {
             if (!visible && !isHiddenForScreenshot) {
                 isHiddenForScreenshot = true
+                // Temporarily hide overlays via alpha so screenshots sent to the server are 100% clean
+                // without layout thrashing / blinking the floating orb.
                 activeAssistantPanel?.let {
                     prevAssistantPanelVisibility = it.visibility
-                    it.visibility = View.INVISIBLE
+                    it.alpha = 0f
                 }
                 activeFloatingShortcut?.let {
                     prevFloatingShortcutVisibility = it.visibility
-                    it.visibility = View.INVISIBLE
+                    it.alpha = 0f
                 }
                 activeHoverDotView?.let {
                     prevHoverDotVisibility = it.visibility
-                    it.visibility = View.INVISIBLE
+                    it.alpha = 0f
                 }
                 activeStopButtonView?.let {
                     prevStopButtonVisibility = it.visibility
-                    it.visibility = View.INVISIBLE
+                    it.alpha = 0f
                 }
             } else if (visible && isHiddenForScreenshot) {
                 isHiddenForScreenshot = false
-                activeAssistantPanel?.visibility = prevAssistantPanelVisibility
-                activeFloatingShortcut?.visibility = prevFloatingShortcutVisibility
-                activeHoverDotView?.visibility = prevHoverDotVisibility
-                activeStopButtonView?.visibility = prevStopButtonVisibility
+                activeAssistantPanel?.let { it.alpha = 1f; it.visibility = prevAssistantPanelVisibility }
+                activeFloatingShortcut?.let { it.alpha = 1f; it.visibility = prevFloatingShortcutVisibility }
+                activeHoverDotView?.let { it.alpha = 1f; it.visibility = prevHoverDotVisibility }
+                activeStopButtonView?.let { it.alpha = 1f; it.visibility = prevStopButtonVisibility }
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {

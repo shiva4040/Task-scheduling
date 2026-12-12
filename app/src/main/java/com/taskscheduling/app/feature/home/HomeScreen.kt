@@ -354,10 +354,17 @@ fun HomeScreen(
                     }
                     val cmd = uiState.commandText.trim()
                     if (cmd.isNotEmpty()) {
-                        viewModel.onCommandChange("")
-                        committedSpeechPrefix = ""
-                        if (controller != null) {
-                            controller.processCommand(cmd)
+                        val liveController = TaskSchedulingAccessibilityService.instance?.assistantController
+                        if (liveController != null) {
+                            viewModel.onCommandChange("")
+                            committedSpeechPrefix = ""
+                            liveController.processCommand(cmd)
+                        } else {
+                            android.widget.Toast.makeText(
+                                context,
+                                "Please enable Task Scheduling Accessibility Service first",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
                         }
                     }
                 },
