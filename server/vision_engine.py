@@ -35,7 +35,7 @@ log = logging.getLogger("vision_engine")
 SUPPORTED_GESTURES = (
     "LAUNCH_APP", "TAP", "DOUBLE_TAP", "LONG_PRESS",
     "SWIPE_UP", "SWIPE_DOWN", "SWIPE_LEFT", "SWIPE_RIGHT", "SCROLL",
-    "PINCH_IN", "PINCH_OUT", "BACK", "WAIT", "VERIFY_SCREEN",
+    "PINCH_IN", "PINCH_OUT", "BACK", "WAIT", "READ", "VERIFY_SCREEN",
     "HOME", "TEXT_INPUT", "DONE",
 )
 
@@ -49,6 +49,7 @@ _GESTURE_ALIASES = {
     "OPEN_APP": "LAUNCH_APP", "START_APP": "LAUNCH_APP", "LAUNCH": "LAUNCH_APP",
     "CLICK": "TAP", "PRESS": "TAP", "TYPE": "TEXT_INPUT", "INPUT": "TEXT_INPUT",
     "SWIPE": "SWIPE_UP", "DRAG": "SWIPE_UP", "FINISH": "DONE", "COMPLETE": "DONE",
+    "READ_RESULT": "READ", "READ_TEXT": "READ", "READ_SCREEN": "READ", "EXTRACT": "READ",
 }
 
 _COORD_ACTIONS = (
@@ -355,39 +356,53 @@ async def _run_local_model(prompt: str, screenshot_b64: Optional[str], use_omnip
 
 
 def _build_step_prompt(req: PlanStepRequest) -> str:
+    """Builds a compact ReAct (Observe -> Think -> Act) prompt for a single next action."""
     ctx = req.device_context
     history_text = "\n".join(
-        f"  Step {h.step_number}: {h.action_type} '{h.label}' at ({h.x},{h.y})"
-        for h in req.history
-    ) or "  (None yet)"
-    return f"""You are an Android UI automation vision model.
-User Goal: "{req.goal}"
-Device: {ctx.manufacturer} {ctx.model} | UI Skin: {ctx.ui_skin} | Android {ctx.android_version} | Screen: {ctx.screen_width}x{ctx.screen_height}
-Step Index: {req.step_index} / {req.max_steps}
+        f"  {h.step_number}. {h.action_type} '{h.label}' ({h.x},{h.y})"
+        for h in (req.history or [])[-8:]
+    ) or "  (none yet)"
 
-Previous Steps:
+    # Compact live UI element list so 3B vision model grounds reliably without token overflow
+    compact_nodes: List[str] = []
+    for n in (req.ui_nodes or [])[:40]:
+        if not _has_valid_center(n):
+            continue
+        lbl = (n.text or n.content_desc or "").strip().replace("\n", " ")[:48]
+        if lbl:
+            tag = "[btn]" if n.clickable else "[txt]"
+            compact_nodes.append(f"  {tag} \"{lbl}\" @ ({n.center_x},{n.center_y})")
+    nodes_text = "\n".join(compact_nodes) if compact_nodes else "  (no accessibility nodes; inspect screenshot)"
+
+    return f"""You are an autonomous Android ReAct agent. Follow Observe -> Think -> Act for ONE single step.
+Goal: "{req.goal}"
+Device: {ctx.manufacturer} {ctx.model} ({ctx.screen_width}x{ctx.screen_height}) | Step {req.step_index}/{req.max_steps}
+
+History (recent):
 {history_text}
 
-Current Screen UI Elements (Accessibility):
-{_format_nodes_for_prompt(req.ui_nodes)}
+OBSERVE - Live Screen UI Elements:
+{nodes_text}
 
-Decide ONLY the single NEXT action to complete the User Goal.
+Rules:
+- Pick ONLY ONE atomic next action based on what is currently visible.
+- Never repeat the exact same failed action twice in a row.
+- If the target element is visible above, return TAP with its EXACT label in target_element.
+- If the goal answer is already visible on screen, return READ (is_done=true) with the answer in expected_result.
+
 Return STRICT JSON only:
 {{
   "step_number": {req.step_index},
-  "expected_screen": "<screen name>",
-  "target_ui_element": "<element text/content_desc or null>",
-  "action_type": "TAP | DOUBLE_TAP | LONG_PRESS | SWIPE_UP | SWIPE_DOWN | SWIPE_LEFT | SWIPE_RIGHT | BACK | HOME | TEXT_INPUT | WAIT | DONE",
-  "gesture_type": "<same gesture>",
-  "expected_result": "<what should happen or final answer if DONE>",
+  "thought": "<short observation + why this next step>",
+  "action_type": "TAP | SWIPE_UP | SWIPE_DOWN | TEXT_INPUT | BACK | HOME | READ | DONE",
+  "target_element": "<exact visible element label or null>",
   "x": <int>, "y": <int>,
-  "end_x": <int or null>, "end_y": <int or null>,
   "text_input": <string or null>,
   "label": "<short step name>",
-  "explanation": "<why this step>",
-  "target_element": "<matched element label or null>",
+  "explanation": "<brief reason>",
+  "expected_result": "<expected change or final answer>",
   "confidence": <float 0..1>,
-  "is_done": <true if goal achieved, else false>
+  "is_done": <true if goal achieved or READ complete, else false>
 }}"""
 
 
@@ -532,18 +547,35 @@ def _try_guided_plan_step(req: PlanStepRequest, latency_ms: int) -> Optional[Pla
 
 async def plan_next_step(req: PlanStepRequest) -> PlannedStepResponse:
     t0 = time.perf_counter()
-    # Prefer live Accessibility UI-tree grounding against the generated atomic plan first
+    # 1. Fast ReAct grounded path: follow planned atomic target when it's directly visible on live ui_nodes
     guided = _try_guided_plan_step(req, _ms_since(t0))
     if guided is not None:
-        return _snap_and_clamp(guided, req.ui_nodes or [], req.device_context)
+        snapped = _snap_and_clamp(guided, req.ui_nodes or [], req.device_context)
+        print(
+            f"[ReAct step={req.step_index}] engine={snapped.engine_used} "
+            f"action={snapped.action_type} target={snapped.target_element!r} "
+            f"-> ({snapped.x},{snapped.y}) done={snapped.is_done} ms={snapped.latency_ms}",
+            flush=True,
+        )
+        return snapped
 
+    # 2. Live ReAct vision/UI-tree model step (Observe -> Think -> Act)
     prompt = _build_step_prompt(req)
     use_omni = len(req.ui_nodes or []) < 6
     try:
         parsed, eng = await _run_local_model(prompt, req.screenshot_base64, use_omniparser=use_omni)
-        if parsed.get("action_type"):
+        if parsed.get("action_type") or parsed.get("gesture") or parsed.get("gesture_type"):
             step = _dict_to_step(parsed, eng, _ms_since(t0), req.step_index, req.execution_mode, bool(req.screenshot_base64), req.goal)
-            return _snap_and_clamp(step, req.ui_nodes or [], req.device_context)
+            if step.action_type == "READ":
+                step.is_done = True
+            snapped = _snap_and_clamp(step, req.ui_nodes or [], req.device_context)
+            print(
+                f"[ReAct step={req.step_index}] engine={snapped.engine_used} "
+                f"action={snapped.action_type} target={snapped.target_element!r} "
+                f"-> ({snapped.x},{snapped.y}) done={snapped.is_done} ms={snapped.latency_ms}",
+                flush=True,
+            )
+            return snapped
     except Exception as exc:
         log.error("plan_next_step failed: %r", exc)
 
