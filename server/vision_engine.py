@@ -383,8 +383,152 @@ Return STRICT JSON only:
 }}"""
 
 
+def _parse_planned_step_line(line: str) -> Tuple[str, str, str]:
+    """Parses '[ACTION] Target: Description' from req.planned_steps."""
+    raw = (line or "").strip()
+    m = re.match(r"^\[([A-Za-z_ ]+)\]\s*(.*)$", raw)
+    if not m:
+        return "", raw, raw
+    action = _normalize_gesture(m.group(1)) or m.group(1).strip().upper()
+    rest = m.group(2).strip()
+    if ":" in rest:
+        target, desc = rest.split(":", 1)
+        return action, target.strip(), desc.strip()
+    return action, rest, rest
+
+
+def _try_guided_plan_step(req: PlanStepRequest, latency_ms: int) -> Optional[PlannedStepResponse]:
+    """Executes planned_steps accurately against live Accessibility ui_nodes without hallucinated WAITs."""
+    plan = [p for p in (req.planned_steps or []) if (p or "").strip()]
+    if not plan:
+        return None
+
+    # Determine current plan pointer from executed history (skipping initial HOME if plan doesn't start with HOME)
+    first_action, _, _ = _parse_planned_step_line(plan[0])
+    executed = len(req.history or [])
+    if executed > 0 and (req.history[0].action_type or "").upper() == "HOME" and first_action != "HOME":
+        plan_idx = executed - 1
+    else:
+        plan_idx = executed
+
+    if plan_idx < 0:
+        plan_idx = 0
+    if plan_idx >= len(plan):
+        return PlannedStepResponse(
+            step_number=req.step_index,
+            action_type="DONE",
+            gesture_type="DONE",
+            label="Done",
+            explanation="All planned steps executed; ready to verify final screen.",
+            confidence=0.95,
+            is_done=True,
+            engine_used="ui_tree_guided_plan",
+            latency_ms=latency_ms,
+        )
+
+    action, target, desc = _parse_planned_step_line(plan[plan_idx])
+    ctx = req.device_context
+    w = max(ctx.screen_width, 1)
+    h = max(ctx.screen_height, 1)
+    nodes = req.ui_nodes or []
+
+    # 1. Final READ / WAIT step -> trigger end-of-workflow verification
+    if action in ("WAIT", "READ") and plan_idx >= len(plan) - 1:
+        return PlannedStepResponse(
+            step_number=req.step_index,
+            action_type="DONE",
+            gesture_type="DONE",
+            label=target or "Read result",
+            explanation=desc or "Read final result from screen.",
+            confidence=0.95,
+            is_done=True,
+            engine_used="ui_tree_guided_plan",
+            latency_ms=latency_ms,
+        )
+
+    # 2. If next step is a TAP and the target is visible in live ui_nodes -> tap exact center
+    if action == "TAP" and target and nodes:
+        node = _find_ui_node_for_target(target, nodes, prefer_clickable=True)
+        if node is not None:
+            return PlannedStepResponse(
+                step_number=req.step_index,
+                action_type="TAP",
+                gesture_type="TAP",
+                target_element=target,
+                target_ui_element=target,
+                x=node.center_x,
+                y=node.center_y,
+                gesture_parameters=GestureParameters(
+                    duration_ms=EXECUTION_MODE_TIMING.get(req.execution_mode, EXECUTION_MODE_TIMING["slow"])["tap_ms"],
+                    start_x=node.center_x,
+                    start_y=node.center_y,
+                ),
+                wait_after_ms=900 if target.lower() in ("calculator", "settings", "clock", "notes", "chrome", "phone") else 250,
+                label=f"Tap {target}",
+                explanation=desc or f"Tap '{target}' at live UI center ({node.center_x}, {node.center_y}).",
+                confidence=0.98,
+                is_done=False,
+                used_vision_fallback=False,
+                engine_used="ui_tree_guided_plan",
+                latency_ms=latency_ms,
+            )
+
+    # 3. Direct gesture steps (SWIPE_UP / SWIPE_DOWN / HOME / BACK)
+    if action in ("SWIPE_UP", "SWIPE_DOWN"):
+        start_x = w // 2
+        start_y = int(h * (0.78 if action == "SWIPE_UP" else 0.25))
+        end_y = int(h * (0.25 if action == "SWIPE_UP" else 0.78))
+        return PlannedStepResponse(
+            step_number=req.step_index,
+            action_type=action,
+            gesture_type=action,
+            target_element=target or "Screen",
+            x=start_x,
+            y=start_y,
+            end_x=start_x,
+            end_y=end_y,
+            gesture_parameters=GestureParameters(
+                direction="UP" if action == "SWIPE_UP" else "DOWN",
+                duration_ms=350,
+                start_x=start_x,
+                start_y=start_y,
+                end_x=start_x,
+                end_y=end_y,
+            ),
+            wait_after_ms=800,
+            label=target or action,
+            explanation=desc or f"Perform {action} gesture.",
+            confidence=0.95,
+            is_done=False,
+            used_vision_fallback=False,
+            engine_used="ui_tree_guided_plan",
+            latency_ms=latency_ms,
+        )
+
+    if action in ("HOME", "BACK"):
+        return PlannedStepResponse(
+            step_number=req.step_index,
+            action_type=action,
+            gesture_type=action,
+            label=action,
+            explanation=desc or f"Perform {action}.",
+            confidence=0.95,
+            is_done=False,
+            used_vision_fallback=False,
+            engine_used="ui_tree_guided_plan",
+            latency_ms=latency_ms,
+        )
+
+    return None
+
+
 async def plan_next_step(req: PlanStepRequest) -> PlannedStepResponse:
     t0 = time.perf_counter()
+    # Prefer live Accessibility UI-tree grounding against the generated atomic plan first
+    guided = _try_guided_plan_step(req, _ms_since(t0))
+    if guided is not None:
+        return _snap_and_clamp(guided, req.ui_nodes or [], req.device_context)
+
     prompt = _build_step_prompt(req)
     use_omni = len(req.ui_nodes or []) < 6
     try:
