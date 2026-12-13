@@ -41,6 +41,7 @@ import com.taskscheduling.app.domain.model.TaskDraft
 import com.taskscheduling.app.domain.model.TaskPriority
 import com.taskscheduling.app.domain.model.TaskRecurrence
 import com.taskscheduling.app.ui.navigation.NavigationTarget
+import com.taskscheduling.app.update.AutoUpdatePromptDialog
 
 class MainActivity : ComponentActivity() {
     private val navigationTargetState = mutableStateOf<NavigationTarget?>(null)
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
             TaskSchedulingApp(
                 navigationTargetState = navigationTargetState
             )
+            AutoUpdatePromptDialog()
         }
     }
 

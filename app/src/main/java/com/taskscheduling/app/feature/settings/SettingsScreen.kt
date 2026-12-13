@@ -250,10 +250,26 @@ fun SettingsScreen(
             }
         }
         val installedVersionName = installedPkgInfo?.versionName ?: "2.2.4"
-        var updateStatus by remember { mutableStateOf("Installed: v$installedVersionName") }
-        var latestApkUrl by remember { mutableStateOf("https://github.com/shiva4040/Task-scheduling/releases/latest/download/TaskScheduling.apk") }
+        var updateStatus by remember { mutableStateOf("Checking for updates...") }
+        var latestApkUrl by remember { mutableStateOf(com.taskscheduling.app.update.GitHubAutoUpdater.DEFAULT_APK_URL) }
         var downloadProgress by remember { mutableStateOf<Float?>(null) }
         var downloadedApkFile by remember { mutableStateOf<java.io.File?>(null) }
+
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            val res = com.taskscheduling.app.update.GitHubAutoUpdater
+                .checkLatestRelease(installedVersionName)
+                .getOrNull()
+            if (res != null) {
+                latestApkUrl = res.apkUrl
+                updateStatus = if (res.isNewer) {
+                    "Update available: ${res.tagName} (Installed: v$installedVersionName)"
+                } else {
+                    "Up to date (v$installedVersionName • Latest: ${res.tagName})"
+                }
+            } else {
+                updateStatus = "Installed: v$installedVersionName"
+            }
+        }
 
         fun installDownloadedApk(apkFile: java.io.File) {
             try {
